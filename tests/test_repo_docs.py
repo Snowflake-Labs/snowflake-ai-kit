@@ -692,6 +692,23 @@ class ReadOnlyDefaultTests(unittest.TestCase):
                     self.assertNotIn('--envelope "RW"', text)
 
 
+class ModelAndLauncherDocsTests(unittest.TestCase):
+    """--model/--effort are documented (#56); docs say the launcher prefers a Python with PyYAML (#54)."""
+
+    def test_skills_document_model_and_effort(self):
+        for name in ("cortex-router", "cortex-run"):
+            skill = read(CORTEX_DIR / "skills" / name / "SKILL.md")
+            with self.subTest(skill=name):
+                self.assertIn("--model", skill)
+                self.assertIn("--effort", skill)
+                self.assertIn("--resume-last", skill)
+
+    def test_docs_describe_pyyaml_aware_launcher(self):
+        for path in (CORTEX_DIR / "README.md", REPO_ROOT / "AGENTS.md"):
+            with self.subTest(doc=path.name):
+                self.assertIn("first Python 3 with PyYAML", read(path))
+
+
 class RemoteBackendDocsTests(unittest.TestCase):
     """Remote mode is set up with a CODING_AGENT tool, like the Managed MCP plugin."""
 

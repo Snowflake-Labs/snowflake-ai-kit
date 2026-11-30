@@ -71,7 +71,7 @@ tests/
 - `discover_cortex.py` — finds Cortex CLI binary and parses skill output. Has Windows/macOS/Linux path handling.
 - `execute_cortex.py` — spawns `cortex` CLI subprocess. Key behaviors: credential path blocking (`CREDENTIAL_PATTERNS`), break-on-result, `process.terminate()` cleanup. The `stdin=DEVNULL` fix prevents the subprocess from stealing terminal input — do not remove it.
 - `route_request.py` — scores prompts via keyword indicators and skill trigger matching. Known issue: single-word trigger matching in `decide_route` (the `trigger_lower.split()` check) can produce false positives.
-- `scripts/run_python.sh` selects Python 3 before running hooks/skill commands exactly once; never fall back to another interpreter after a script error.
+- `scripts/run_python.sh` selects Python 3 before running hooks/skill commands exactly once; never fall back to another interpreter after a script error. It picks the first Python 3 with PyYAML on PATH, otherwise the first Python 3 (issue #54).
 - Configuration files are mandatory when explicitly selected. Invalid/unreadable files or missing PyYAML with an existing file must stop execution, never silently use defaults.
 - `backend.py` selects `local` (default) or `remote` from `CORTEX_PLUGIN_BACKEND`.
   Remote mode requires the exact host-visible `CORTEX_PLUGIN_MCP_TOOL` identifier.

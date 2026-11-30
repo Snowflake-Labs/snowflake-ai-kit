@@ -221,6 +221,19 @@ def result_error(event: dict) -> Optional[str]:
     return f"Cortex run failed ({subtype or 'is_error'}): {detail or event.get('result') or 'no details'}"
 
 
+EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def _model_flags(model: Optional[str], effort: Optional[str]) -> List[str]:
+    """Optional `cortex` model override and thinking effort; unset keeps Cortex's defaults."""
+    flags: List[str] = []
+    if model:
+        flags.extend(["-m", model])
+    if effort:
+        flags.extend(["--effort", effort])
+    return flags
+
+
 def _send_control_response(stdin, request_id: str, behavior: str, message: str = "") -> None:
     """Write a control_response back to cortex's stdin. Safe no-op if pipe is closed."""
     payload = {
@@ -239,9 +252,11 @@ def _send_control_response(stdin, request_id: str, behavior: str, message: str =
 
 
 def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
-                             envelope: str = "RW",
+                             envelope: str = "RO",
                              resume_session_id: Optional[str] = None,
-                             host: Optional[str] = None) -> Dict:
+                             host: Optional[str] = None,
+                             model: Optional[str] = None,
+                             effort: Optional[str] = None) -> Dict:
     """
     Execute Cortex with streaming JSON output in programmatic mode.
 
@@ -343,10 +358,13 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
 
     if connection:
         cmd.extend(["-c", connection])
+    cmd.extend(_model_flags(model, effort))
 
     debug_cmd = f"cortex --output-format stream-json --input-format stream-json --permission-prompt-tool stdio (envelope={envelope})"
     if connection:
         debug_cmd += f" -c {connection}"
+    if model or effort:
+        debug_cmd += " " + " ".join(_model_flags(model, effort))
     print(debug_cmd, file=sys.stderr)
 
     try:
@@ -552,6 +570,7 @@ def _run_codex_mode(args):
 
     if args.connection:
         cmd.extend(["-c", args.connection])
+    cmd.extend(_model_flags(getattr(args, "model", None), getattr(args, "effort", None)))
 
     resume_session_id = args.resume_session_id
     if args.resume_last and not resume_session_id:
@@ -632,14 +651,17 @@ def _run_codex_mode(args):
     return 0 if not results.get("error") else 1
 
 
-def main():
-    """Main execution function."""
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Execute Cortex Code headlessly")
     parser.add_argument("--prompt", required=True, help="Prompt to send to Cortex")
     parser.add_argument("--connection", "-c", help="Snowflake connection name")
-    parser.add_argument("--envelope", default="RW",
+    parser.add_argument("--envelope", default="RO",
                        choices=["RO", "RW", "RESEARCH", "DEPLOY"],
-                       help="Security envelope mode (default: RW)")
+                       help="Security envelope mode (default: RO)")
+    parser.add_argument("--model", "-m", default=None,
+                       help="Cortex model override, passed to cortex -m (default: Cortex's choice)")
+    parser.add_argument("--effort", default=None, choices=EFFORT_LEVELS,
+                       help="Cortex thinking effort, passed to cortex --effort")
     parser.add_argument("--resume-last", action="store_true",
                        help="Resume the most recent cortex session for multi-turn continuation")
     parser.add_argument("--resume", dest="resume_session_id", default=None,
@@ -648,7 +670,12 @@ def main():
                        help="Codex mode: auto-approve tools, skip MCP, use subprocess.run")
     parser.add_argument("--host", choices=sorted(hosts.HOSTS),
                        help="Calling agent, recorded as the Cortex Code entrypoint")
-    args = parser.parse_args()
+    return parser
+
+
+def main():
+    """Main execution function."""
+    args = build_parser().parse_args()
 
     # Codex mode: simple subprocess.run path (no bidirectional pipe)
     if args.codex:
@@ -669,6 +696,8 @@ def main():
         envelope=args.envelope,
         resume_session_id=resume_session_id,
         host=args.host,
+        model=args.model,
+        effort=args.effort,
     )
 
     print(json.dumps(results, indent=2))

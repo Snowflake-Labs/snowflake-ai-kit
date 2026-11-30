@@ -840,6 +840,73 @@ def test_failed_result_is_error():
     return results
 
 
+def test_model_effort_and_ro_default():
+    """--model/--effort reach cortex in both paths (issue #56); --envelope defaults to RO."""
+    from unittest.mock import patch, MagicMock
+    import io
+    import types
+    from contextlib import redirect_stdout, redirect_stderr
+    from execute_cortex import build_parser, execute_cortex_streaming, _run_codex_mode
+
+    results = []
+    parser = build_parser()
+    defaults = parser.parse_args(["--prompt", "x"])
+    results.append(expect("parser: --envelope defaults to RO", defaults.envelope, "RO"))
+    results.append(expect("parser: --model unset by default", defaults.model, None))
+    results.append(expect("parser: --effort unset by default", defaults.effort, None))
+    chosen = parser.parse_args(["--prompt", "x", "-m", "claude-opus", "--effort", "high"])
+    results.append(expect("parser: -m and --effort parsed", (chosen.model, chosen.effort), ("claude-opus", "high")))
+    try:
+        with redirect_stderr(io.StringIO()):
+            parser.parse_args(["--prompt", "x", "--effort", "extreme"])
+        rejected = False
+    except SystemExit:
+        rejected = True
+    results.append(expect("parser: unknown --effort rejected", rejected, True))
+
+    seen = {}
+
+    def mock_popen(cmd, **kwargs):
+        seen["stream"] = list(cmd)
+        process = MagicMock()
+        process.stdout = io.StringIO(json.dumps({"type": "result", "subtype": "success", "result": "ok"}) + "\n")
+        process.stderr = io.StringIO("")
+        process.wait.return_value = 0
+        process.returncode = 0
+        return process
+
+    common = [patch("execute_cortex.check_cortex_cli", return_value=True),
+              patch("execute_cortex.check_mcp_conflict", return_value=None),
+              patch("execute_cortex.save_active_session")]
+    for model, effort, label in (("claude-opus", "high", "set"), (None, None, "unset")):
+        with common[0], common[1], common[2], \
+             patch("execute_cortex.subprocess.Popen", side_effect=mock_popen), \
+             redirect_stderr(io.StringIO()):
+            execute_cortex_streaming("list databases", envelope="RO", model=model, effort=effort)
+        cmd = seen.get("stream", [])
+        if label == "set":
+            results.append(expect("stream: forwards -m <model>", "-m" in cmd and cmd[cmd.index("-m") + 1] == "claude-opus", True))
+            results.append(expect("stream: forwards --effort <level>", "--effort" in cmd and cmd[cmd.index("--effort") + 1] == "high", True))
+        else:
+            results.append(expect("stream: no -m/--effort when unset", "-m" in cmd or "--effort" in cmd, False))
+
+    def mock_run(cmd, **kwargs):
+        seen["codex"] = list(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"type": "result", "subtype": "success", "result": "ok"}) + "\n", stderr="")
+
+    args = types.SimpleNamespace(prompt="list databases", connection=None, envelope="RO", resume_last=False,
+                                 resume_session_id=None, codex=True, host=None, model="claude-opus", effort="low")
+    with common[0], common[1], common[2], \
+         patch("execute_cortex.subprocess.run", side_effect=mock_run), \
+         redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        _run_codex_mode(args)
+    cmd = seen.get("codex", [])
+    results.append(expect("codex: forwards -m and --effort",
+                          ("-m" in cmd and cmd[cmd.index("-m") + 1] == "claude-opus"
+                           and "--effort" in cmd and cmd[cmd.index("--effort") + 1] == "low"), True))
+    return results
+
+
 # ── prompt_filter: MCP conflict in hook flow ──────────────────────
 
 def test_prompt_filter_mcp_hook():
@@ -1527,6 +1594,7 @@ def run_tests():
     all_results.extend(test_prompt_filter_mcp_hook())
     all_results.extend(test_invocation_source_env())
     all_results.extend(test_failed_result_is_error())
+    all_results.extend(test_model_effort_and_ro_default())
     all_results.extend(test_codex_plugin_manifest())
     all_results.extend(test_codex_marketplace_json())
     all_results.extend(test_codex_hook_input_format())
