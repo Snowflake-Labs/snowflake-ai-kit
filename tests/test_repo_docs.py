@@ -55,6 +55,28 @@ def section(markdown: str, heading: str) -> str:
     return match.group(1) if match else ""
 
 
+class ContributingTests(unittest.TestCase):
+    """Contributors are told to add tests, and every PR shows the checklist."""
+
+    def test_readme_requires_tests_with_changes(self):
+        rule = section(read(REPO_ROOT / "README.md"), "Contributing")
+        self.assertIn("include tests", rule)
+        self.assertIn("regression test", rule)
+        self.assertIn("pull_request_template.md", rule)
+
+    def test_agents_md_requires_tests(self):
+        rules = section(read(REPO_ROOT / "AGENTS.md"), "Critical Rules")
+        self.assertIn("Every behavior change or fix includes tests", rules)
+
+    def test_pr_template_has_checklist(self):
+        path = REPO_ROOT / ".github" / "pull_request_template.md"
+        self.assertTrue(path.is_file(), ".github/pull_request_template.md is missing")
+        template = read(path)
+        for item in ("Tests added", "macOS", "Windows", "Docs updated", "Claude Code", "Codex", "Devin"):
+            with self.subTest(item=item):
+                self.assertIn(item, template)
+
+
 class DevinPluginManifestTests(unittest.TestCase):
     def setUp(self):
         self.devin = load_json(DEVIN_DIR / ".devin-plugin" / "plugin.json")

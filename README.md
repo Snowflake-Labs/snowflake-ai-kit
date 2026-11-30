@@ -198,6 +198,8 @@ Skills are organized by source:
 
 All PRs run CI on **macOS** and **Windows** via GitHub Actions ([`test.yml`](.github/workflows/test.yml)). The full test suite must pass on both platforms.
 
+PRs that change behavior or fix a bug must include tests: a new test that fails without the change, and for a fix, a regression test for the reported case. Docs-only PRs are exempt. The [PR template](.github/pull_request_template.md) has the checklist.
+
 ```bash
 bash tests/run-tests.sh --verbose        # macOS / Linux
 .\tests\run-tests.ps1 -Verbose           # Windows (PowerShell)

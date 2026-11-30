@@ -62,6 +62,7 @@ tests/
 3. **Branch protection:** PRs required on main.
 4. **README uses HTTPS clone URLs** (not SSH) — keep it that way for external users.
 5. **Devin Marketplace pin:** Devin's Marketplace lists `plugins/snowflake-mcp-devin` as **Snowflake (Managed MCP)**, pinned to a commit `sha` in [CognitionAI/devin-marketplace](https://github.com/CognitionAI/devin-marketplace) (`.devin-plugin/plugin.json`). After a change to that plugin merges here, open a PR there that bumps the `sha`, or Marketplace users keep the old version. The same applies to `plugins/cortex-code` (**Snowflake Cortex Code (CoCo CLI + AIM)**) once its Marketplace entry is merged there; keep its `.devin-plugin/plugin.json` version in step with the other manifests.
+6. **Every behavior change or fix includes tests** that fail without it (a fix adds a regression test); docs-only changes are exempt. Run the full suite on macOS and Windows, and follow `.github/pull_request_template.md`.
 
 ## Plugin Scripts
 
