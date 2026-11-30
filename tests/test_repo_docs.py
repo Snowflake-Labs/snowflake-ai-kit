@@ -115,6 +115,10 @@ class CortexCodeDevinManifestTests(unittest.TestCase):
         rule = section(read(REPO_ROOT / "AGENTS.md"), "Critical Rules")
         self.assertIn("**Snowflake Cortex Code (CoCo CLI + AIM)**", rule)
 
+    def test_loads_only_in_devin_cli_and_desktop(self):
+        # The plugin runs the CoCo CLI on the user's machine, so it must not load in Devin cloud sessions.
+        self.assertEqual(self.devin.get("platforms"), ["local"])
+
     def test_setup_explains_local_cli_and_aim(self):
         setup = self.devin["setup"]
         self.assertEqual(set(setup), {"notice", "steps"})
@@ -686,6 +690,23 @@ class ReadOnlyDefaultTests(unittest.TestCase):
                 if "--envelope" in text:
                     self.assertIn('--envelope "RO"', text)
                     self.assertNotIn('--envelope "RW"', text)
+
+
+class ModelAndLauncherDocsTests(unittest.TestCase):
+    """--model/--effort are documented (#56); docs say the launcher prefers a Python with PyYAML (#54)."""
+
+    def test_skills_document_model_and_effort(self):
+        for name in ("cortex-router", "cortex-run"):
+            skill = read(CORTEX_DIR / "skills" / name / "SKILL.md")
+            with self.subTest(skill=name):
+                self.assertIn("--model", skill)
+                self.assertIn("--effort", skill)
+                self.assertIn("--resume-last", skill)
+
+    def test_docs_describe_pyyaml_aware_launcher(self):
+        for path in (CORTEX_DIR / "README.md", REPO_ROOT / "AGENTS.md"):
+            with self.subTest(doc=path.name):
+                self.assertIn("first Python 3 with PyYAML", read(path))
 
 
 class RemoteBackendDocsTests(unittest.TestCase):

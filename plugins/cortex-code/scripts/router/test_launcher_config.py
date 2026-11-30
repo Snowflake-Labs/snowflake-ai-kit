@@ -319,6 +319,45 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("requires Python 3", result.stderr)
         self.assertEqual(result.stdout, "")
 
+    def stub_in(self, folder, name, body):
+        directory = self.root / folder
+        directory.mkdir(exist_ok=True)
+        script = directory / name
+        with script.open("w", encoding="utf-8", newline="\n") as stream:
+            stream.write("#!/bin/bash\n" + body + "\n")
+        script.chmod(0o755)
+
+    def launch_with_path(self, folders, arguments=None):
+        parts = []
+        for folder in folders:
+            path = (self.root / folder).as_posix()
+            if os.name == "nt":
+                path = "/" + path[0].lower() + path[2:]
+            parts.append(path)
+        return subprocess.run(
+            [self.bash, "--noprofile", "--norc", "-c",
+             'export PATH="$1"; shift; source "$@"', "test-launcher",
+             ":".join(parts), LAUNCHER.as_posix(), *(arguments or [])],
+            text=True, capture_output=True, timeout=10,
+        )
+
+    def test_prefers_a_python_with_pyyaml_over_an_earlier_venv_without_it(self):
+        # Issue #54: an activated venv's python3 without PyYAML must not shadow one that has it.
+        # Probe exit codes: 0 = Python 3 with PyYAML, 2 = Python 3 without it.
+        self.stub_in("venv", "python3", 'if [ "$1" = -c ]; then exit 2; fi\nprintf "venv\\n"')
+        self.stub_in("system", "python3", 'if [ "$1" = -c ]; then exit 0; fi\nprintf "system\\n"')
+        result = self.launch_with_path(["venv", "system"], ["script.py"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "system\n")
+
+    def test_without_pyyaml_anywhere_uses_the_first_python3_as_before(self):
+        # Built-in defaults need no PyYAML; the config loader still fails closed with a clear error.
+        self.stub_in("venv", "python3", 'if [ "$1" = -c ]; then exit 2; fi\nprintf "venv\\n"')
+        self.stub_in("system", "python3", 'if [ "$1" = -c ]; then exit 2; fi\nprintf "system\\n"')
+        result = self.launch_with_path(["venv", "system"], ["script.py"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "venv\n")
+
     def test_hooks_and_skills_use_shared_launcher(self):
         hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text())["hooks"]
         for matchers in hooks.values():

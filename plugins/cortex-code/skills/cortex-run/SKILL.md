@@ -5,7 +5,7 @@ license: Proprietary. See LICENSE-SKILLS.md for complete terms
 user-invocable: true
 metadata:
   author: Snowflake
-  version: 3.7.1
+  version: 3.7.2
 ---
 
 # Cortex Code (Explicit Invocation)
@@ -80,8 +80,8 @@ Default to **RO**. Use **RW** only when the user asked to create, alter, load or
 
 Run the prompt through the execution script:
 
-Use the shared launcher in Bash (Git Bash on Windows). It prefers `python3`,
-accepts `python` only if it is Python 3, and never retries a failed script.
+Use the shared launcher in Bash (Git Bash on Windows). It selects a Python 3,
+preferring one with PyYAML, and never retries a failed script.
 On a configuration/policy error, STOP and report it; do not switch interpreters
 or bypass the plugin.
 
@@ -97,6 +97,16 @@ When the user asked for a change (create, alter, load or delete):
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/run_python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/router/execute_cortex.py" \
   --prompt "USER_PROMPT_HERE" \
   --envelope "RW"
+```
+
+To escalate to a stronger model when the answer isn't good enough, keep the context
+with `--resume-last` and add `--model` and/or `--effort` (minimal, low, medium, high,
+xhigh, max). Both are optional; unset, Cortex picks its defaults:
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/run_python.sh" "${CLAUDE_PLUGIN_ROOT}/scripts/router/execute_cortex.py" \
+  --prompt "USER_PROMPT_HERE" \
+  --envelope "RO" --model "<stronger-model>" --effort high --resume-last
 ```
 
 To specify a Snowflake connection:

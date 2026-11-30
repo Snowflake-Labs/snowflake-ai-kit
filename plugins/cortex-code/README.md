@@ -111,7 +111,7 @@ Devin CLI loads this plugin, including the prompt hook, from its `.devin-plugin/
 
 5. Start `devin` in a project folder and try `list my Snowflake databases`, or `start a database migration`.
 
-`--local` installs it on this machine only. Without it, Devin also adds it to your personal Devin Cloud plugins, where there is no local Cortex Code CLI to route to. To install straight from GitHub without a clone: `devin plugins install Snowflake-Labs/snowflake-ai-kit#plugins/cortex-code --local`.
+`--local` installs it on this machine only. Without it, Devin also adds it to your personal Devin Cloud plugins; the plugin declares `"platforms": ["local"]`, so Devin loads it only in Devin CLI and Devin Desktop, where the Cortex Code CLI runs. To install straight from GitHub without a clone: `devin plugins install Snowflake-Labs/snowflake-ai-kit#plugins/cortex-code --local`.
 
 Skills are namespaced: use `/snowflake-cortex-code:cortex-run` for explicit invocation and `/snowflake-cortex-code:cortex-setup`, which installs the CLI, and in Devin also Snowflake AIM. Routed prompts run with the same enforced security envelopes as Claude Code, and Cortex Code records the entrypoint as "Devin CLI Plugin" (in Devin Desktop too). Devin asks for approval before running the plugin's scripts, depending on your permission mode.
 
@@ -194,7 +194,7 @@ The router wraps Cortex execution with a security layer. Three approval modes:
 | `auto` | Auto-approve | Required | Automated workflows |
 | `envelope_only` | Auto-approve, no tool prediction | Required | Low latency, trusted envs |
 
-**Security envelopes** control what Cortex can do (the routing skills and hook instructions default to **RO**; the agent picks **RW** only when you ask for a change):
+**Security envelopes** control what Cortex can do (the routing skills, hook instructions and `execute_cortex.py --envelope` default to **RO**; the agent picks **RW** only when you ask for a change):
 - **RO**: Read-only — blocks Edit, Write, destructive Bash
 - **RW**: Read-write — blocks destructive operations
 - **RESEARCH**: Read + web access
@@ -211,7 +211,7 @@ See [approval and data boundaries](REMOTE_MCP.md#approval-and-data-boundaries).
 ## Configuration
 
 Hooks and skill commands use `scripts/run_python.sh` in Bash (Git Bash on Windows).
-The launcher prefers `python3` and accepts `python` only after verifying Python 3.
+The launcher tries `python3`, then `python`, then `py -3`, in PATH order. It uses the first Python 3 with PyYAML on PATH (so an activated venv without PyYAML doesn't shadow one that has it), otherwise the first Python 3.
 It preserves stdin and arguments and never retries a failed script with another interpreter.
 
 The router config file lives at `scripts/router/config.yaml.example`. To customize it (the same path applies in every agent):
