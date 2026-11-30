@@ -102,13 +102,12 @@ Devin CLI loads this plugin, including the prompt hook, from its `.devin-plugin/
    ```
 
 3. If the installer warns that no Snowflake connection is configured, add one with `snow connection add`.
-4. Install this plugin. In Devin, go to Customize → Plugins → Marketplace, open **Snowflake Cortex Code (CoCo CLI + AIM)**, and click **Install for me**. Or install it from the same folder:
+4. From the same folder, install this plugin and check it:
 
    ```bash
    devin plugins install --local ./plugins/cortex-code
+   devin plugins info snowflake-cortex-code   # verify
    ```
-
-   Either way, check it with `devin plugins info snowflake-cortex-code`. The Marketplace pins a reviewed commit, so it can lag behind this repo.
 
 5. Start `devin` in a project folder and try `list my Snowflake databases`, or `start a database migration`.
 

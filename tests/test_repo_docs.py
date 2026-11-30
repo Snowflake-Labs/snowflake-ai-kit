@@ -77,23 +77,6 @@ class ContributingTests(unittest.TestCase):
                 self.assertIn(item, template)
 
 
-class MarketplaceInstallDocsTests(unittest.TestCase):
-    """Both Devin plugins are listed in Devin's Marketplace."""
-
-    CARD = "Snowflake Cortex Code (CoCo CLI + AIM)"
-
-    def test_root_readme_option_a_offers_marketplace(self):
-        readme = read(REPO_ROOT / "README.md")
-        option_a = readme.split("**Option A:", 1)[1].split("**Option B:", 1)[0]
-        self.assertIn(self.CARD, option_a)
-        self.assertIn("Install for me", option_a)
-
-    def test_cortex_code_readme_offers_marketplace(self):
-        readme = read(CORTEX_DIR / "README.md")
-        self.assertIn(self.CARD, readme)
-        self.assertIn("Install for me", readme)
-
-
 class DevinPluginManifestTests(unittest.TestCase):
     def setUp(self):
         self.devin = load_json(DEVIN_DIR / ".devin-plugin" / "plugin.json")
