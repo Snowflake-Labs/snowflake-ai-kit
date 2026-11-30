@@ -308,6 +308,82 @@ else {
     Write-Result "test_installers.py (install.sh / install.ps1, --include-aim)" $(if ($LASTEXITCODE -eq 0) { "PASS" } else { "FAIL" }) $output
 }
 
+$hookCases = @(
+    @{
+        Name = "install.ps1 -Check warns when Git Bash is missing"
+        ExpectedWarning = "Git Bash not found in the Git for Windows locations checked. Python hook check skipped."
+        HideGitBash = $true
+    }
+    @{
+        Name = "install.ps1 -Check warns when Python is older than 3.9"
+        ExpectedWarning = "Cortex Code launcher selected Python 3.8.10. Python 3.9 or newer is required."
+        HideGitBash = $false
+    }
+)
+$installerPath = Join-Path $ScriptDir "..\install.ps1"
+$gitDiscoveryVariables = @("PATH", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")
+$environmentNames = $gitDiscoveryVariables + "USERPROFILE"
+
+foreach ($hookCase in $hookCases) {
+    $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+    $savedEnvironment = @{}
+    foreach ($name in $environmentNames) {
+        $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+    }
+
+    try {
+        $stubDirectory = Join-Path $tempRoot "bin"
+        $testProfile = Join-Path $tempRoot "profile"
+        $snowflakeConfig = Join-Path $testProfile ".snowflake"
+        New-Item -ItemType Directory -Path $stubDirectory, $snowflakeConfig -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $snowflakeConfig "connections.toml") | Out-Null
+        $env:USERPROFILE = $testProfile
+
+        if ($hookCase.HideGitBash) {
+            foreach ($name in $gitDiscoveryVariables) {
+                [Environment]::SetEnvironmentVariable($name, $stubDirectory, "Process")
+            }
+        }
+        else {
+            # Git Bash needs LF line endings for the extensionless python3 stub.
+            $pythonStub = @(
+                '#!/bin/sh'
+                'case "$*" in'
+                '    *sys.version_info*) exit 0 ;;'
+                '    *platform.python_version*) printf "%s\n" "3.8.10" ;;'
+                '    *) exit 2 ;;'
+                'esac'
+                ''
+            ) -join "`n"
+            [System.IO.File]::WriteAllText((Join-Path $stubDirectory "python3"), $pythonStub)
+            $env:PATH = "$stubDirectory;$env:PATH"
+        }
+
+        # Keep the ProgramFiles override and installer invocation in the same process.
+        $output = (& $installerPath -Check 6>&1) | Out-String
+        $warningIndex = $output.IndexOf($hookCase.ExpectedWarning)
+        $authCheckIndex = $output.IndexOf("Snowflake config found")
+
+        if ($warningIndex -ge 0 -and $authCheckIndex -gt $warningIndex) {
+            Write-Result $hookCase.Name "PASS"
+        }
+        else {
+            Write-Result $hookCase.Name "FAIL" $output
+        }
+    }
+    catch {
+        Write-Result $hookCase.Name "FAIL" ($_ | Out-String)
+    }
+    finally {
+        foreach ($name in $environmentNames) {
+            [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], "Process")
+        }
+        if (Test-Path -LiteralPath $tempRoot) {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force
+        }
+    }
+}
+
 # === 6. Snowflake connection ===================================
 
 Write-Host ""
