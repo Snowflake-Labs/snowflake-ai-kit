@@ -3,7 +3,7 @@
   "displayName": "Snowflake (Managed MCP)",
   "version": "0.1.1",
   "description": "Connect to Snowflake via Managed MCP Server — governed Cortex Agents, Analyst, Search, and SQL execution. Zero local dependencies.",
-  "homepage": "https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents-mcp",
+  "homepage": "https://github.com/Snowflake-Labs/snowflake-ai-kit/tree/main/plugins/snowflake-mcp-devin#readme",
   "repository": "https://github.com/Snowflake-Labs/snowflake-ai-kit",
   "logo": "logo.svg",
   "keywords": ["Databases", "Snowflake", "Cortex", "MCP", "SQL", "Data", "AI"],

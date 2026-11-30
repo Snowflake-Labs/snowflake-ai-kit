@@ -57,14 +57,13 @@ Pick one option. Don't install both: with both, Devin may use the MCP plugin's t
    ```
 
 3. If the installer says no Snowflake connection is configured, run `snow connection add`.
-4. From the same folder, install the plugin and check it:
+4. Install the plugin. In Devin, go to Customize → Plugins → Marketplace, open **Snowflake Cortex Code (CoCo CLI + AIM)**, and click **Install for me**. Devin loads it only in Devin CLI and Devin Desktop. Or install it from the same folder:
 
    ```bash
    devin plugins install --local ./plugins/cortex-code
-   devin plugins info snowflake-cortex-code
    ```
 
-   Or install it straight from GitHub: `devin plugins install Snowflake-Labs/snowflake-ai-kit#plugins/cortex-code --local`.
+   Either way, check it with `devin plugins info snowflake-cortex-code`. The Marketplace pins a reviewed commit, so it can lag behind this repo. To install straight from GitHub instead: `devin plugins install Snowflake-Labs/snowflake-ai-kit#plugins/cortex-code --local`.
 
 Full steps: [Devin CLI or Devin Desktop, with the Cortex Code CLI](plugins/cortex-code/README.md#devin-cli), or [Devin Desktop](plugins/cortex-code/README.md#devin-desktop).
 
