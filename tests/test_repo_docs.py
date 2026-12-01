@@ -105,6 +105,13 @@ class DevinPluginManifestTests(unittest.TestCase):
         self.assertNotIn("Devin-Snowflake-MCP", readme)
         self.assertIn(f"User-Agent: {CLIENT_ID}", readme)
 
+    def test_homepage_is_plugin_readme(self):
+        # The Marketplace card links here; the admin setup lives in this README.
+        self.assertEqual(
+            self.devin["homepage"],
+            "https://github.com/Snowflake-Labs/snowflake-ai-kit/tree/main/plugins/snowflake-mcp-devin#readme",
+        )
+
     def test_no_oauth_settings_in_manifests(self):
         # Devin rejects OAuth secrets in plugin files; OAuth is a custom MCP.
         for name in (".devin-plugin", ".claude-plugin"):
