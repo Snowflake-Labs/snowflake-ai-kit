@@ -641,6 +641,17 @@ class ReleaseHygieneTests(unittest.TestCase):
                 self.assertNotIn("npx @snowflake-labs/ai-kit", text)
                 self.assertNotIn("or npx method", text)
 
+    def test_npm_packages_cannot_be_published(self):
+        # The @snowflake-labs npm scope isn't held by us, so nothing may publish to it.
+        for path in (REPO_ROOT / "package.json", REPO_ROOT / "actions" / "cortex-code" / "package.json"):
+            with self.subTest(path=str(path.relative_to(REPO_ROOT))):
+                self.assertIs(load_json(path).get("private"), True)
+
+    def test_agents_md_says_batch_marketplace_bumps(self):
+        rule = section(read(REPO_ROOT / "AGENTS.md"), "Critical Rules")
+        self.assertIn("one batched", rule)
+        self.assertIn("exact commit", rule)
+
 
 class CortexSetupConflictCheckTests(unittest.TestCase):
     """cortex-setup's MCP conflict check is the hook's check, for every agent."""
