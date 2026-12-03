@@ -61,7 +61,7 @@ tests/
 2. **License:** Root LICENSE is Apache 2.0.
 3. **Branch protection:** PRs required on main.
 4. **README uses HTTPS clone URLs** (not SSH) — keep it that way for external users.
-5. **Devin Marketplace pin:** Devin's Marketplace lists `plugins/snowflake-mcp-devin` as **Snowflake (Managed MCP)** and `plugins/cortex-code` as **Snowflake Cortex Code (CoCo CLI + AIM)**, each pinned to a commit `sha` in [CognitionAI/devin-marketplace](https://github.com/CognitionAI/devin-marketplace) (`.devin-plugin/plugin.json`). After a change to either plugin merges here, open a PR there that bumps its `sha`, or Marketplace users keep the old version. Keep `plugins/cortex-code/.devin-plugin/plugin.json`'s version in step with the other manifests.
+5. **Devin Marketplace pin:** Devin's Marketplace lists `plugins/snowflake-mcp-devin` as **Snowflake (Managed MCP)** and `plugins/cortex-code` as **Snowflake Cortex Code (CoCo CLI + AIM)**, each pinned to a commit `sha` in [CognitionAI/devin-marketplace](https://github.com/CognitionAI/devin-marketplace) (`.devin-plugin/plugin.json`). Cognition pins each entry to an exact commit and reviews what ships, so don't open a bump per change: test in our Devin enterprise by installing from this repo (add `"ref": "<branch>"` to test a branch), then send one batched bump per release. Until then, Marketplace users keep the old version. Keep `plugins/cortex-code/.devin-plugin/plugin.json`'s version in step with the other manifests.
 6. **Every behavior change or fix includes tests** that fail without it (a fix adds a regression test); docs-only changes are exempt. Run the full suite on macOS and Windows, and follow `.github/pull_request_template.md`.
 
 ## Plugin Scripts
@@ -130,7 +130,7 @@ connection, skips if the plugin is already installed in Devin, and removes it af
 
 ## Installers
 
-The installers (`install.sh`, `install.ps1`) share the same logic. `bin/install.mjs` is an npx entry point that maps flags and runs one of them; the npm package isn't published yet, so the docs don't offer npx:
+The installers (`install.sh`, `install.ps1`) share the same logic. `bin/install.mjs` is an npx entry point that maps flags and runs one of them; the npm package isn't published (`package.json` is `private`, and we don't hold the `@snowflake-labs` npm scope), so the docs don't offer npx:
 - Install Snow CLI + Cortex Code CLI by default
 - `--with-claude` / `-WithClaude` and `--with-codex` / `-WithCodex` add the agent CLI and plugin
 - `--include-aim` / `-IncludeAim` adds Snowflake AIM for database migrations (used by Devin CLI and Desktop)
