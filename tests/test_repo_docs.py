@@ -710,10 +710,10 @@ class CortexSetupConflictCheckTests(unittest.TestCase):
 
 
 class ReadOnlyDefaultTests(unittest.TestCase):
-    """Every agent and both routing skills default to the RO envelope."""
+    """Every agent and all three routing skills default to the RO envelope."""
 
     def test_skills_default_to_ro(self):
-        for name in ("cortex-router", "cortex-run"):
+        for name in ("cortex-router", "cortex-router-fork", "cortex-run"):
             skill = read(CORTEX_DIR / "skills" / name / "SKILL.md")
             with self.subTest(skill=name):
                 self.assertIn("Default to **RO**", skill)
@@ -726,7 +726,7 @@ class ReadOnlyDefaultTests(unittest.TestCase):
         for host in (hosts.CLAUDE_CODE, hosts.CODEX, hosts.DEVIN_CLI):
             text = host.routing_instruction("/plugin")
             with self.subTest(host=host.name):
-                # Claude Code's instruction defers to the cortex-router skill (checked above).
+                # Claude Code's instruction defers to the cortex-router-fork skill (checked above).
                 if "--envelope" in text:
                     self.assertIn('--envelope "RO"', text)
                     self.assertNotIn('--envelope "RW"', text)
@@ -736,7 +736,7 @@ class ModelAndLauncherDocsTests(unittest.TestCase):
     """--model/--effort are documented (#56); docs say the launcher prefers a Python with PyYAML (#54)."""
 
     def test_skills_document_model_and_effort(self):
-        for name in ("cortex-router", "cortex-run"):
+        for name in ("cortex-router", "cortex-router-fork", "cortex-run"):
             skill = read(CORTEX_DIR / "skills" / name / "SKILL.md")
             with self.subTest(skill=name):
                 self.assertIn("--model", skill)

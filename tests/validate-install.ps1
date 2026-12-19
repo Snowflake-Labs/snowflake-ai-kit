@@ -97,7 +97,7 @@ $pluginJson = Join-Path $PluginDir ".claude-plugin\plugin.json"
 Test-Check "plugin.json exists" (Test-Path $pluginJson)
 
 # Skills dirs
-$skillDirs = @("cortex-router", "cortex-run", "cortex-setup")
+$skillDirs = @("cortex-router", "cortex-run", "cortex-setup", "cortex-router-fork")
 foreach ($d in $skillDirs) {
     $p = Join-Path $PluginDir "skills\$d"
     Test-Check "skills/$d exists" (Test-Path $p)

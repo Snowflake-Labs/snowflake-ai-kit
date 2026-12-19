@@ -12,7 +12,7 @@ Developer tools for building on Snowflake with AI coding agents. Includes:
 
 ```
 plugins/
-  cortex-code/                                ← Claude Code + Codex + Devin (CLI and Desktop) plugin (v3.7.2)
+  cortex-code/                                ← Claude Code + Codex + Devin (CLI and Desktop) plugin (v3.8.0)
     .claude-plugin/plugin.json                ← Claude Code manifest
     .codex-plugin/plugin.json                 ← Codex manifest
     .devin-plugin/plugin.json                 ← Devin manifest (Devin reads it instead of .claude-plugin); setup notice for the Marketplace
@@ -32,6 +32,7 @@ plugins/
       test_remote_backend.py                  ← remote backend tests (no CLI, no live MCP)
     skills/
       cortex-router/                          ← auto-routing skill (references/remote-mcp.md: remote workflow)
+      cortex-router-fork/                     ← Claude Code auto-routing: forked Haiku subagent, local CLI
       cortex-run/                             ← explicit invocation ($cortex-run)
       cortex-setup/                           ← CLI install + connection setup
   snowflake-mcp-devin/                        ← Devin plugin (Snowflake Managed MCP, no local deps)
