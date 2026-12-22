@@ -16,8 +16,8 @@ A lightweight keyword filter (`prompt_filter.py`) runs on every prompt as a `Use
 
 Examples that auto-route:
 - "Show me my Snowflake warehouses"
-- "What databases do I have access to?"
-- "List all tables in my current schema"
+- "What Snowflake databases do I have access to?"
+- "List all tables in my current Snowflake schema"
 
 Examples that stay in your agent:
 - "Read the config.json file"
