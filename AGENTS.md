@@ -101,7 +101,7 @@ bash tests/run-tests.sh           # Mac/Linux
 | Section | Checks | What it validates |
 |---------|--------|-------------------|
 | CLIs | 5 | python3, git required; cortex, snow optional (warn — unit tests are pure Python and never invoke these CLIs, so contributors and CI can run the full suite without them installed) |
-| Plugin structure | 7 | plugin.json, 3 skill dirs, 9 router scripts, test files |
+| Plugin structure | 7 | plugin.json, 4 skill dirs, 9 router scripts, test files |
 | Content sanity | 8 | Valid JSON, `decide()` defined, `--permission-prompt-tool` usage, session_state functions |
 | Unit tests | all | `test_envelope_policy.py`: RO/RW/RESEARCH/DEPLOY envelope allow/deny decisions. `test_plugin_units.py`: session state CRUD, credential path blocking, envelope prompt building |
 | Remote backend | all | `test_remote_backend.py`: resolver, text-only/thread-capable tool contracts, execution guards, isolated hook subprocesses without CLIs, migrations stopped in remote mode, skill frontmatter/links, matching manifests. No live MCP calls |
