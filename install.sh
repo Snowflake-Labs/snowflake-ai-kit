@@ -256,7 +256,7 @@ if check_cmd codex; then
       && ok "Codex marketplace added (Snowflake-Labs/snowflake-ai-kit)" \
       || warn "Could not add Codex marketplace. Run: codex plugin marketplace add Snowflake-Labs/snowflake-ai-kit"
   fi
-  if codex plugin list 2>/dev/null | grep -q "snowflake-cortex-code.*installed"; then
+  if codex plugin list 2>/dev/null | grep -Eq '^[[:space:]]*snowflake-cortex-code@snowflake-ai-kit[[:space:]]+installed([,[:space:]]|$)'; then
     ok "Codex plugin already installed"
   else
     codex plugin add snowflake-cortex-code@snowflake-ai-kit 2>/dev/null \
