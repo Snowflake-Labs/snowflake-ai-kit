@@ -247,7 +247,11 @@ The existing Codex execution path still auto-approves individual tool calls; thi
 change validates configuration and the selected envelope before launching it,
 but does not add per-tool envelope enforcement to that path.
 
-Local skill discovery runs automatically on session start. Results are cached for 24 hours and reused while the Cortex CLI, its installed versions and the project directory stay the same. To force a re-discovery, delete `cortex-capabilities.json` from the cache directory (`~/.cache/cortex-skill` by default), then start a new session. Remote mode skips it and lets the hosted agent discover its own skills. Restart the agent after changing backend settings. Remote continuation uses the returned `thread_id` only when the server advertises support; local `--resume-last` is unchanged.
+Local sessions reuse skill discovery for 24 hours if the Cortex CLI file, installed version directories and working directory stay the same. The cache holds one result. Starting in another directory runs discovery again and replaces that result on success.
+
+Routing can use the result for up to 48 hours from discovery so a session that starts just before the 24-hour mark can keep using it. Edits inside a skill directory may go unnoticed until the next discovery. To refresh sooner, delete `cortex-capabilities.json` from the cache directory (`~/.cache/cortex-skill` by default), then start a new session.
+
+Remote mode skips local discovery and lets the hosted agent discover its own skills. Restart the agent after changing backend settings. Remote continuation uses the returned `thread_id` only when the server advertises support; local `--resume-last` is unchanged.
 
 ## Testing
 

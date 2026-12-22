@@ -239,13 +239,18 @@ class ConfigTests(unittest.TestCase):
     def test_session_start_reuses_discovery_until_its_inputs_change(self):
         """Regression for issue #68: the hook wrote its cache but never read it."""
         import discover_cortex
+        import route_request
         from security.cache_manager import CacheManager
+        start, day = 1_000_000, 86400
+        clock_patch = patch("security.cache_manager.time.time", return_value=start)
+        clock = clock_patch.start()
+        self.addCleanup(clock_patch.stop)
         cli = self.root / "cortex"
         self.write(cli, "v1")
         share, cache = self.root / "share", self.root / "cache"
         skill = share / "1" / "bundled_skills" / "demo" / "SKILL.md"
         skill.parent.mkdir(parents=True)
-        self.write(skill, "---\nname: demo\ndescription: demo skill\n---\n")
+        self.write(skill, "---\nname: demo\ndescription: demo skill\n---\nUse when: stale tables\n\n")
         cache_file = cache / "cortex-capabilities.json"
 
         def session(which=str(cli), project="one", status=0):
@@ -278,6 +283,27 @@ class ConfigTests(unittest.TestCase):
             session()
         self.policy.unlink()
 
+        # Sessions reuse discovery for 24 hours. Routing can read it for 48, so a
+        # session that starts late in the window keeps its skills.
+        def route():
+            skills = CacheManager(cache).read("cortex-capabilities") or {}
+            return route_request.decide_route("show me my stale tables", skills)[0]
+
+        clock.return_value = start + day - 60
+        self.assertEqual(session(), (cold, 0))
+        clock.return_value = start + day
+        self.assertEqual(route(), "cortex")
+        self.assertEqual(session(status=1), ("", 1), "a 24-hour-old entry must be refreshed")
+        self.assertEqual(cache_file.read_bytes(), entry, "a failed refresh must keep the entry")
+        for age in (day + 60, 2 * day - 1):
+            clock.return_value = start + age
+            self.assertEqual(route(), "cortex")
+        clock.return_value = start + 2 * day
+        self.assertEqual(route(), "claude")
+        self.assertFalse(cache_file.exists())
+        self.assertEqual(session(), (cold, 2))
+        self.assertEqual(session(project="two/../one"), (cold, 0), "same directory, other spelling")
+
         def upgrade_cli():
             self.write(cli, "version 2")
 
@@ -296,7 +322,11 @@ class ConfigTests(unittest.TestCase):
         def corrupt():
             self.write(cache_file, "[]")
 
-        for change in (upgrade_cli, add_version, expire, drop_context, corrupt):
+        def store_list():
+            context = json.loads(cache_file.read_text(encoding="utf-8"))["context"]
+            CacheManager(cache).write("cortex-capabilities", ["demo"], ttl=2 * day, context=context)
+
+        for change in (upgrade_cli, add_version, expire, drop_context, corrupt, store_list):
             with self.subTest(change=change.__name__):
                 change()
                 self.assertEqual(session(), (cold, 2))
@@ -306,6 +336,19 @@ class ConfigTests(unittest.TestCase):
         # If rediscovery fails, routing keeps the last known skills, as before.
         self.assertEqual(session(project="three", status=1), ("", 1))
         self.assertIn("demo", CacheManager(cache).read("cortex-capabilities"))
+
+    def test_invalid_cache_envelope_is_a_deleted_miss(self):
+        from security.cache_manager import CacheManager
+        manager = CacheManager(self.root)
+        manager.write("entry", {"demo": {}})
+        entry = json.loads((self.root / "entry.json").read_text(encoding="utf-8"))
+        # json reads NaN and Infinity as floats, and neither would ever expire.
+        stamps = ("soon", None, float("nan"), float("inf"), 10 ** 400)
+        for bad in ([], None, *({**entry, "expires_at": stamp} for stamp in stamps)):
+            with self.subTest(bad=str(bad)[:60]):
+                self.write(self.root / "entry.json", json.dumps(bad))
+                self.assertIsNone(manager.read("entry"))
+                self.assertFalse((self.root / "entry.json").exists())
 
     def test_unrelated_prompts_do_not_load_policy(self):
         import prompt_filter

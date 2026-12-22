@@ -1,6 +1,7 @@
 """Secure cache manager with integrity validation."""
 import hashlib
 import json
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -65,11 +66,12 @@ class CacheManager:
         # Set file permissions to 0600 (owner read/write only)
         os.chmod(cache_file, 0o600)
 
-    def read(self, key: str, context: Any = None) -> Optional[Any]:
+    def read(self, key: str, context: Any = None, min_remaining: float = 0) -> Optional[Any]:
         """Read data from cache with validation.
 
         If context is given, an entry written with another context is a miss.
-        The entry is kept, so readers that don't pass a context still get it.
+        So is an entry that doesn't have more than min_remaining seconds left.
+        Both keep the entry, so readers that don't pass these still get it.
         """
         self._validate_key(key)
 
@@ -82,8 +84,12 @@ class CacheManager:
             with open(cache_file, 'r') as f:
                 cache_entry = json.load(f)
 
-            # Check expiration
-            if cache_entry["expires_at"] <= time.time():
+            # Check expiration. JSON allows NaN and Infinity, which would never expire.
+            expires_at = cache_entry["expires_at"]
+            if not math.isfinite(expires_at):
+                raise ValueError("expires_at is not finite")
+            remaining = expires_at - time.time()
+            if remaining <= 0:
                 # Expired - delete and return None
                 cache_file.unlink(missing_ok=True)
                 return None
@@ -101,9 +107,12 @@ class CacheManager:
             if context is not None and cache_entry.get("context") != context:
                 return None
 
+            if remaining <= min_remaining:
+                return None
+
             return data
 
-        except (json.JSONDecodeError, KeyError, FileNotFoundError, OSError):
+        except (ValueError, TypeError, KeyError, OverflowError, OSError):
             # Corrupted cache - delete and return None
             cache_file.unlink(missing_ok=True)
             return None

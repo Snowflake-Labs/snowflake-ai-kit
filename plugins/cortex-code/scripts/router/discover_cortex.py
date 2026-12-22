@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Discovers Cortex Code capabilities by listing skills and parsing their metadata.
-Caches results for 24 hours so later sessions can reuse them.
+Sessions that start within 24 hours reuse the cached result. It stays readable
+for 48 hours, so each of those sessions can route with it for at least 24 hours.
 """
 
 import argparse
@@ -20,6 +21,8 @@ from backend import BackendConfigError, resolve_backend, remote_routing_instruct
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from security.cache_manager import CacheManager
 from security.config_manager import ConfigManager, ConfigValidationError
+
+REUSE_SECONDS = 24 * 60 * 60
 
 
 def _cortex_cmd(args):
@@ -129,22 +132,27 @@ def get_cortex_share_dir() -> Path:
         return Path.home() / ".local" / "share" / "cortex"
 
 
+def _normalized(path):
+    """Return one spelling per location: absolute, links resolved, Windows case folded."""
+    return os.path.normcase(Path(path).resolve())
+
+
 def discovery_context():
     """Describe what discovery depends on, without launching the CLI.
 
+    Includes the working directory because the CLI may list skills per project.
     Returns None if the CLI is not on PATH.
     """
     cortex_path = shutil.which("cortex")
     if not cortex_path:
         return None
-    cli = Path(cortex_path).resolve()
-    stat = cli.stat()
+    stat = os.stat(cortex_path)
     share = get_cortex_share_dir()
     versions = sorted(d.name for d in share.iterdir() if d.is_dir()) if share.exists() else []
     return {
-        "cli": [str(cli), stat.st_size, stat.st_mtime_ns],
-        "skills": [str(share), versions],
-        "project": os.getcwd(),
+        "cli": [_normalized(cortex_path), stat.st_size, stat.st_mtime_ns],
+        "skills": [_normalized(share), versions],
+        "project": _normalized(os.getcwd()),
     }
 
 
@@ -262,16 +270,17 @@ def main():
         cache_dir_str = config_manager.get("security.cache_dir")
         cache_dir = Path(cache_dir_str).expanduser()
 
-    # Reuse an unexpired result from the same CLI and project. Any cache problem is a miss.
+    # Reuse a recent result from the same CLI and project. Any cache problem is a miss.
     capabilities = context = None
     try:
         context = discovery_context()
         if context:
-            capabilities = CacheManager(cache_dir).read("cortex-capabilities", context)
+            capabilities = CacheManager(cache_dir).read(
+                "cortex-capabilities", context, min_remaining=REUSE_SECONDS)
     except Exception as e:
         print(f"Warning: Failed to read cached capabilities: {e}", file=sys.stderr)
 
-    cached = bool(capabilities)
+    cached = isinstance(capabilities, dict) and bool(capabilities)
     if not cached:
         capabilities = discover_cortex_skills()
 
@@ -286,7 +295,7 @@ def main():
     if not cached:
         try:
             cache_manager = CacheManager(cache_dir)
-            cache_manager.write("cortex-capabilities", capabilities, ttl=86400, context=context)  # 24-hour TTL
+            cache_manager.write("cortex-capabilities", capabilities, ttl=2 * REUSE_SECONDS, context=context)
             print(f"Discovered {len(capabilities)} Cortex skills", file=sys.stderr)
             print(f"Cached to: {cache_dir / 'cortex-capabilities.json'}", file=sys.stderr)
         except Exception as e:
