@@ -236,6 +236,77 @@ class ConfigTests(unittest.TestCase):
                 self.assertIn("PyYAML", result.stdout + result.stderr)
                 self.assertNotIn("Traceback", result.stdout + result.stderr)
 
+    def test_session_start_reuses_discovery_until_its_inputs_change(self):
+        """Regression for issue #68: the hook wrote its cache but never read it."""
+        import discover_cortex
+        from security.cache_manager import CacheManager
+        cli = self.root / "cortex"
+        self.write(cli, "v1")
+        share, cache = self.root / "share", self.root / "cache"
+        skill = share / "1" / "bundled_skills" / "demo" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        self.write(skill, "---\nname: demo\ndescription: demo skill\n---\n")
+        cache_file = cache / "cortex-capabilities.json"
+
+        def session(which=str(cli), project="one", status=0):
+            """Run the hook; return its stdout and the number of CLI launches."""
+            output = io.StringIO()
+            listing = subprocess.CompletedProcess([], status, " - demo: /skills/demo\n", "")
+            with patch.object(discover_cortex.shutil, "which", return_value=which), \
+                 patch.object(discover_cortex.subprocess, "run", return_value=listing) as run, \
+                 patch.object(discover_cortex, "get_cortex_share_dir", return_value=share), \
+                 patch.object(discover_cortex.os, "getcwd", return_value=str(self.root / project)), \
+                 patch.object(sys, "argv", ["discover_cortex.py", "--cache-dir", str(cache)]), \
+                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(discover_cortex.main(), 0)
+            return output.getvalue(), run.call_count
+
+        os.environ.pop("CORTEX_PLUGIN_BACKEND", None)
+        cold, launches = session()
+        self.assertEqual(launches, 2)
+        self.assertIn("1 skills: demo", json.loads(cold)["hookSpecificOutput"]["additionalContext"])
+        entry = cache_file.read_bytes()
+
+        self.assertEqual(session(), (cold, 0))
+        self.assertEqual(cache_file.read_bytes(), entry, "a hit must not extend the TTL")
+        self.assertEqual(session(which=None), ("", 0), "a removed CLI must not look available")
+
+        # An invalid policy still stops the hook when the cache is warm.
+        self.write(self.policy, "security: {}")
+        with patch.object(config_manager, "HAS_YAML", False), \
+             self.assertRaises(config_manager.ConfigValidationError):
+            session()
+        self.policy.unlink()
+
+        def upgrade_cli():
+            self.write(cli, "version 2")
+
+        def add_version():
+            (share / "2").mkdir()
+
+        def expire():
+            stale = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.write(cache_file, json.dumps({**stale, "expires_at": 0}))
+
+        def drop_context():  # Entry written by 3.7.2 or earlier.
+            old = json.loads(cache_file.read_text(encoding="utf-8"))
+            old.pop("context")
+            self.write(cache_file, json.dumps(old))
+
+        def corrupt():
+            self.write(cache_file, "[]")
+
+        for change in (upgrade_cli, add_version, expire, drop_context, corrupt):
+            with self.subTest(change=change.__name__):
+                change()
+                self.assertEqual(session(), (cold, 2))
+                self.assertEqual(session(), (cold, 0))
+        self.assertEqual(session(project="two"), (cold, 2))
+
+        # If rediscovery fails, routing keeps the last known skills, as before.
+        self.assertEqual(session(project="three", status=1), ("", 1))
+        self.assertIn("demo", CacheManager(cache).read("cortex-capabilities"))
+
     def test_unrelated_prompts_do_not_load_policy(self):
         import prompt_filter
         output = io.StringIO()

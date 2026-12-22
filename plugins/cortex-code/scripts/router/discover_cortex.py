@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Discovers Cortex Code capabilities by listing skills and parsing their metadata.
-Caches results for the current Claude Code session.
+Caches results for 24 hours so later sessions can reuse them.
 """
 
 import argparse
@@ -129,6 +129,25 @@ def get_cortex_share_dir() -> Path:
         return Path.home() / ".local" / "share" / "cortex"
 
 
+def discovery_context():
+    """Describe what discovery depends on, without launching the CLI.
+
+    Returns None if the CLI is not on PATH.
+    """
+    cortex_path = shutil.which("cortex")
+    if not cortex_path:
+        return None
+    cli = Path(cortex_path).resolve()
+    stat = cli.stat()
+    share = get_cortex_share_dir()
+    versions = sorted(d.name for d in share.iterdir() if d.is_dir()) if share.exists() else []
+    return {
+        "cli": [str(cli), stat.st_size, stat.st_mtime_ns],
+        "skills": [str(share), versions],
+        "project": os.getcwd(),
+    }
+
+
 def read_skill_metadata(skill_name):
     """Read SKILL.md frontmatter for a specific skill."""
     cortex_share = get_cortex_share_dir()
@@ -243,8 +262,18 @@ def main():
         cache_dir_str = config_manager.get("security.cache_dir")
         cache_dir = Path(cache_dir_str).expanduser()
 
-    # Discover capabilities
-    capabilities = discover_cortex_skills()
+    # Reuse an unexpired result from the same CLI and project. Any cache problem is a miss.
+    capabilities = context = None
+    try:
+        context = discovery_context()
+        if context:
+            capabilities = CacheManager(cache_dir).read("cortex-capabilities", context)
+    except Exception as e:
+        print(f"Warning: Failed to read cached capabilities: {e}", file=sys.stderr)
+
+    cached = bool(capabilities)
+    if not cached:
+        capabilities = discover_cortex_skills()
 
     # If empty (cortex missing or no skills found), the systemMessage was already
     # printed to stdout by discover_cortex_skills(). Exit early to avoid printing
@@ -252,16 +281,18 @@ def main():
     if not capabilities:
         return 0
 
-    # Cache using CacheManager with SHA256 fingerprint validation
-    try:
-        cache_manager = CacheManager(cache_dir)
-        cache_manager.write("cortex-capabilities", capabilities, ttl=86400)  # 24-hour TTL
-        print(f"Discovered {len(capabilities)} Cortex skills", file=sys.stderr)
-        print(f"Cached to: {cache_dir / 'cortex-capabilities.json'}", file=sys.stderr)
-    except Exception as e:
-        # If cache fails, log warning but continue
-        print(f"Warning: Failed to cache capabilities: {e}", file=sys.stderr)
-        print(f"Discovered {len(capabilities)} Cortex skills", file=sys.stderr)
+    # Cache using CacheManager with SHA256 fingerprint validation.
+    # A hit is not rewritten, so it cannot extend the TTL.
+    if not cached:
+        try:
+            cache_manager = CacheManager(cache_dir)
+            cache_manager.write("cortex-capabilities", capabilities, ttl=86400, context=context)  # 24-hour TTL
+            print(f"Discovered {len(capabilities)} Cortex skills", file=sys.stderr)
+            print(f"Cached to: {cache_dir / 'cortex-capabilities.json'}", file=sys.stderr)
+        except Exception as e:
+            # If cache fails, log warning but continue
+            print(f"Warning: Failed to cache capabilities: {e}", file=sys.stderr)
+            print(f"Discovered {len(capabilities)} Cortex skills", file=sys.stderr)
 
     # Output as hook-compatible JSON (SessionStart expects hookSpecificOutput format)
     skill_summary = ", ".join(sorted(capabilities.keys())[:20])

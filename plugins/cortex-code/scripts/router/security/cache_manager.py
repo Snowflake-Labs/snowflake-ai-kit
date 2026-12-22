@@ -38,8 +38,8 @@ class CacheManager:
         if '..' in key or '/' in key or '\\' in key:
             raise ValueError(f"Invalid cache key: {key}. Path traversal not allowed.")
 
-    def write(self, key: str, data: Any, ttl: int = 86400) -> None:
-        """Write data to cache with TTL and fingerprint."""
+    def write(self, key: str, data: Any, ttl: int = 86400, context: Any = None) -> None:
+        """Write data to cache with TTL, fingerprint, and the context it was built from."""
         self._validate_key(key)
 
         cache_entry = {
@@ -48,6 +48,9 @@ class CacheManager:
             "expires_at": time.time() + ttl,
             "data": data
         }
+
+        if context is not None:
+            cache_entry["context"] = context
 
         # Calculate fingerprint
         data_str = json.dumps(data, sort_keys=True)
@@ -62,8 +65,12 @@ class CacheManager:
         # Set file permissions to 0600 (owner read/write only)
         os.chmod(cache_file, 0o600)
 
-    def read(self, key: str) -> Optional[Any]:
-        """Read data from cache with validation."""
+    def read(self, key: str, context: Any = None) -> Optional[Any]:
+        """Read data from cache with validation.
+
+        If context is given, an entry written with another context is a miss.
+        The entry is kept, so readers that don't pass a context still get it.
+        """
         self._validate_key(key)
 
         cache_file = self.cache_dir / f"{key}.json"
@@ -89,6 +96,9 @@ class CacheManager:
             if cache_entry["fingerprint"] != expected_fingerprint:
                 # Tampered - delete and return None
                 cache_file.unlink(missing_ok=True)
+                return None
+
+            if context is not None and cache_entry.get("context") != context:
                 return None
 
             return data
