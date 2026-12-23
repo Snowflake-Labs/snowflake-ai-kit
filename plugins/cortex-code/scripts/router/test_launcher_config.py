@@ -191,7 +191,7 @@ class ConfigTests(unittest.TestCase):
             popen.assert_called_once()
         args = argparse.Namespace(prompt="show tables", envelope="RO", connection=None,
                                   resume_session_id=None, resume_last=False)
-        completed = subprocess.CompletedProcess([], 0, '{"type":"result","result":"ok"}\n', "")
+        completed = subprocess.CompletedProcess([], 0, b'{"type":"result","result":"ok"}\n', b"")
         with patch.object(execute_cortex.subprocess, "run", return_value=completed) as run, \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(execute_cortex._run_codex_mode(args), 0)

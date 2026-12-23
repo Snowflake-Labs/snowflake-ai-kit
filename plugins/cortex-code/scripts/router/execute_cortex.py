@@ -221,6 +221,9 @@ def result_error(event: dict) -> Optional[str]:
     return f"Cortex run failed ({subtype or 'is_error'}): {detail or event.get('result') or 'no details'}"
 
 
+INVALID_OUTPUT_ERROR = ("Cortex returned output that is not valid UTF-8, so its answer was not used. "
+                        "The request may already have run.")
+
 EFFORT_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "max")
 
 
@@ -376,10 +379,12 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",  # Strict: an altered answer or tool call must not look valid
             bufsize=1,
             env=env
         )
+        if hasattr(process.stderr, "reconfigure"):
+            process.stderr.reconfigure(errors="replace")  # Diagnostics only
 
         prompt_message = json.dumps({
             "type": "user",
@@ -527,7 +532,7 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
             "events": [],
             "permission_requests": [],
             "final_result": None,
-            "error": str(e)
+            "error": INVALID_OUTPUT_ERROR if isinstance(e, UnicodeDecodeError) else str(e)
         }
 
 
@@ -599,9 +604,8 @@ def _run_codex_mode(args):
     try:
         completed = subprocess.run(
             cmd,
-            input=prompt_message,
+            input=prompt_message.encode("utf-8"),
             capture_output=True,
-            text=True,
             timeout=600,
             env=env,
         )
@@ -610,6 +614,14 @@ def _run_codex_mode(args):
         print(json.dumps({"session_id": None, "events": [], "permission_decisions": [],
                           "final_result": None, "error": error_msg}, indent=2))
         return 1
+
+    try:
+        stdout = completed.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        print(json.dumps({"session_id": None, "events": [], "permission_decisions": [],
+                          "final_result": None, "error": INVALID_OUTPUT_ERROR}, indent=2))
+        return 1
+    stderr = completed.stderr.decode("utf-8", errors="replace")
 
     # Parse all stdout lines
     results = {
@@ -620,7 +632,7 @@ def _run_codex_mode(args):
         "error": None
     }
 
-    for line in completed.stdout.strip().split("\n"):
+    for line in stdout.strip().split("\n"):
         if not line.strip():
             continue
         try:
@@ -645,7 +657,7 @@ def _run_codex_mode(args):
             print("[Cortex] Done.", flush=True)
 
     if completed.returncode != 0 and not results["final_result"]:
-        results["error"] = completed.stderr or f"cortex exited with code {completed.returncode}"
+        results["error"] = stderr or f"cortex exited with code {completed.returncode}"
 
     print(json.dumps(results, indent=2))
     return 0 if not results.get("error") else 1
@@ -709,4 +721,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Before Python 3.15, Windows pipes use the ANSI code page, which can't encode every answer.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())
