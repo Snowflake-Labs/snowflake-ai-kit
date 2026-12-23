@@ -80,8 +80,8 @@ Full steps: [Devin plugin README](plugins/snowflake-mcp-devin/README.md).
 Ask naturally — the plugin handles routing:
 
 - "Show me my Snowflake warehouses"
-- "What databases do I have access to?"
-- "List all tables in my current schema"
+- "What Snowflake databases do I have access to?"
+- "List all tables in my current Snowflake schema"
 - "Create a dynamic table that refreshes hourly"
 
 Non-Snowflake prompts ("fix the bug in auth.py", "write a unit test") stay in your current agent.
