@@ -276,7 +276,8 @@ def main():
         context = discovery_context()
         if context:
             capabilities = CacheManager(cache_dir).read(
-                "cortex-capabilities", context, min_remaining=REUSE_SECONDS)
+                "cortex-capabilities", context,
+                min_remaining=REUSE_SECONDS, max_remaining=2 * REUSE_SECONDS)
     except Exception as e:
         print(f"Warning: Failed to read cached capabilities: {e}", file=sys.stderr)
 

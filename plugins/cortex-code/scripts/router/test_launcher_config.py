@@ -267,6 +267,7 @@ class ConfigTests(unittest.TestCase):
             return output.getvalue(), run.call_count
 
         os.environ.pop("CORTEX_PLUGIN_BACKEND", None)
+        discover_cortex.platform.system()  # On Windows the first call may run `ver`. Don't count it.
         cold, launches = session()
         self.assertEqual(launches, 2)
         self.assertIn("1 skills: demo", json.loads(cold)["hookSpecificOutput"]["additionalContext"])
@@ -314,6 +315,9 @@ class ConfigTests(unittest.TestCase):
             stale = json.loads(cache_file.read_text(encoding="utf-8"))
             self.write(cache_file, json.dumps({**stale, "expires_at": 0}))
 
+        def roll_back_clock():  # Time left now exceeds what a new entry gets.
+            clock.return_value -= 1
+
         def drop_context():  # Entry written by 3.7.2 or earlier.
             old = json.loads(cache_file.read_text(encoding="utf-8"))
             old.pop("context")
@@ -326,7 +330,7 @@ class ConfigTests(unittest.TestCase):
             context = json.loads(cache_file.read_text(encoding="utf-8"))["context"]
             CacheManager(cache).write("cortex-capabilities", ["demo"], ttl=2 * day, context=context)
 
-        for change in (upgrade_cli, add_version, expire, drop_context, corrupt, store_list):
+        for change in (upgrade_cli, add_version, expire, roll_back_clock, drop_context, corrupt, store_list):
             with self.subTest(change=change.__name__):
                 change()
                 self.assertEqual(session(), (cold, 2))

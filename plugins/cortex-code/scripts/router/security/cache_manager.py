@@ -66,12 +66,14 @@ class CacheManager:
         # Set file permissions to 0600 (owner read/write only)
         os.chmod(cache_file, 0o600)
 
-    def read(self, key: str, context: Any = None, min_remaining: float = 0) -> Optional[Any]:
+    def read(self, key: str, context: Any = None, min_remaining: float = 0,
+             max_remaining: Optional[float] = None) -> Optional[Any]:
         """Read data from cache with validation.
 
         If context is given, an entry written with another context is a miss.
-        So is an entry that doesn't have more than min_remaining seconds left.
-        Both keep the entry, so readers that don't pass these still get it.
+        So is an entry that doesn't have more than min_remaining seconds left,
+        or has more than max_remaining, which means the clock was set back.
+        All of these keep the entry, so readers that don't pass them still get it.
         """
         self._validate_key(key)
 
@@ -108,6 +110,9 @@ class CacheManager:
                 return None
 
             if remaining <= min_remaining:
+                return None
+
+            if max_remaining is not None and remaining > max_remaining:
                 return None
 
             return data
