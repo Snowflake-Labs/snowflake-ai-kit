@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
 Discovers Cortex Code capabilities by listing skills and parsing their metadata.
-Sessions that start within 24 hours reuse the cached result. It stays readable
-for 48 hours, so each of those sessions can route with it for at least 24 hours.
+Sessions that start within 24 hours reuse the cached result, unless the CLI, the
+working directory or a watched skill folder changed. It stays readable for 48
+hours, so each of those sessions can route with it for at least 24 hours.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -23,6 +25,8 @@ from security.cache_manager import CacheManager
 from security.config_manager import ConfigManager, ConfigValidationError
 
 REUSE_SECONDS = 24 * 60 * 60
+MAX_HASHED_BYTES = 1024 * 1024
+MAX_FOLDER_ENTRIES = 2000
 
 
 def _cortex_cmd(args):
@@ -137,10 +141,91 @@ def _normalized(path):
     return os.path.normcase(Path(path).resolve())
 
 
+def _fingerprint(path):
+    """Return a file's size and a hash of its first 1 MiB, or None if it can't be read.
+
+    Times are left out because the CLI may write the same content again.
+    """
+    if not os.path.isfile(path):  # Opening a named pipe could block forever.
+        return None
+    try:
+        with open(path, "rb") as f:
+            return [os.fstat(f.fileno()).st_size, hashlib.sha256(f.read(MAX_HASHED_BYTES)).hexdigest()]
+    except OSError:
+        return None
+
+
+def _skills_in(directory, nested=False):
+    """Map each subfolder to the fingerprint of its SKILL.md. None if the directory can't be listed.
+
+    With nested, a subfolder that has no SKILL.md is listed too, and no deeper. Links
+    out of the directory are then not followed, so a scan can't wander off. Elsewhere
+    they are, because linking a skill into a skill folder is a normal way to install it.
+    Checks MAX_FOLDER_ENTRIES entries at most, in name order, and marks a longer list.
+    """
+    try:
+        entries = sorted(os.listdir(directory))
+    except OSError:
+        return None
+    root = os.path.join(os.path.normcase(os.path.realpath(directory)), "")
+    skills = {}
+    for index, entry in enumerate(entries):  # Nested entries are appended below.
+        if index == MAX_FOLDER_ENTRIES:
+            skills[""] = "more entries"
+            break
+        folder = os.path.join(directory, entry)
+        skill = os.path.join(folder, "SKILL.md")
+        if nested and not os.path.normcase(os.path.realpath(skill)).startswith(root):
+            skills[entry] = None
+            continue
+        if not os.path.isdir(folder):
+            continue
+        skills[entry] = _fingerprint(skill)
+        is_group = skills[entry] is None and os.sep not in entry
+        if nested and is_group and len(entries) <= MAX_FOLDER_ENTRIES:
+            try:
+                entries += [os.path.join(entry, name) for name in sorted(os.listdir(folder))]
+            except OSError:
+                continue
+    return skills
+
+
+def _external_skills():
+    """Describe the folders where the CLI looks for skills that it doesn't bundle.
+
+    All paths are under https://docs.snowflake.com/en/user-guide/cortex-code/
+    extensibility: skills, ~/.claude/skills, and .cortex and .claude in a project
+    cortex-code-desktop/skills: stage_cache, remote_cache and skills.json
+    cortex-code-plugins: plugins
+    changelog (1.0.77): .agents and .snowflake/cortex in a project
+    settings: SNOWFLAKE_HOME
+
+    The docs don't show how the two caches are laid out. They are read one level
+    deeper, to find skills inside the folder of a stage or repository.
+    """
+    snowflake_home = os.environ.get("SNOWFLAKE_HOME") or Path.home() / ".snowflake"
+    cortex_home = Path(snowflake_home).expanduser() / "cortex"
+    project = Path(os.getcwd())
+    folders = [
+        cortex_home,
+        cortex_home / "skills",
+        cortex_home / "plugins",
+        Path.home() / ".claude" / "skills",
+        *(project / name / "skills" for name in (".cortex", ".claude", ".agents", ".snowflake/cortex")),
+    ]
+    caches = [cortex_home / "stage_cache", cortex_home / "remote_cache"]
+    return {
+        "registered": _fingerprint(cortex_home / "skills.json"),
+        "folders": {folder: _skills_in(folder) for folder in dict.fromkeys(map(_normalized, folders))},
+        "caches": {folder: _skills_in(folder, nested=True) for folder in map(_normalized, caches)},
+    }
+
+
 def discovery_context():
     """Describe what discovery depends on, without launching the CLI.
 
-    Includes the working directory because the CLI may list skills per project.
+    Includes the working directory because the CLI may list skills per project, and
+    bundled skills because the CLI may update them between releases (changelog 1.1.8).
     Returns None if the CLI is not on PATH.
     """
     cortex_path = shutil.which("cortex")
@@ -148,11 +233,12 @@ def discovery_context():
         return None
     stat = os.stat(cortex_path)
     share = get_cortex_share_dir()
-    versions = sorted(d.name for d in share.iterdir() if d.is_dir()) if share.exists() else []
+    versions = [d for d in share.iterdir() if d.is_dir()] if share.exists() else []
     return {
         "cli": [_normalized(cortex_path), stat.st_size, stat.st_mtime_ns],
-        "skills": [_normalized(share), versions],
+        "skills": [_normalized(share), {d.name: _skills_in(d / "bundled_skills") for d in versions}],
         "project": _normalized(os.getcwd()),
+        "external": _external_skills(),
     }
 
 
@@ -270,7 +356,7 @@ def main():
         cache_dir_str = config_manager.get("security.cache_dir")
         cache_dir = Path(cache_dir_str).expanduser()
 
-    # Reuse a recent result from the same CLI and project. Any cache problem is a miss.
+    # Reuse a recent result from the same CLI, project and skill folders. Any cache problem is a miss.
     capabilities = context = None
     try:
         context = discovery_context()
@@ -295,6 +381,10 @@ def main():
     # A hit is not rewritten, so it cannot extend the TTL.
     if not cached:
         try:
+            if context:
+                # The CLI may have updated these itself. Bundled skills keep the earlier
+                # reading, so a change since they were parsed is still a miss.
+                context["external"] = _external_skills()
             cache_manager = CacheManager(cache_dir)
             cache_manager.write("cortex-capabilities", capabilities, ttl=2 * REUSE_SECONDS, context=context)
             print(f"Discovered {len(capabilities)} Cortex skills", file=sys.stderr)
