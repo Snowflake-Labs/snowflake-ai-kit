@@ -57,6 +57,11 @@ printf '#!/bin/sh\\necho deps >> "$STUB_LOG"\\nexit "${STUB_DEPS_RC:-0}"\\n' > "
 printf 'Add-Content -Path $env:STUB_LOG -Value deps\\nexit [int]$env:STUB_DEPS_RC\\n' > "$d/install-dependencies.ps1"
 """
 
+# Installs the cortex stub where Cortex Code's own install script puts it.
+PUT_CORTEX_IN_LOCAL_BIN = """mkdir -p "$HOME/.local/bin"
+cp "$HOME/cortex.stub" "$HOME/.local/bin/cortex"
+"""
+
 
 def strip_ansi(text):
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
@@ -200,6 +205,63 @@ class InstallShTests(InstallerHarness, unittest.TestCase):
 
     def command(self, *args):
         return ["bash", str(REPO_ROOT / "install.sh"), *args]
+
+    def stub_download(self, script=None, cli=CORTEX_STUB):
+        """Start without cortex. curl prints Cortex Code's install script, or fails."""
+        (self.bin / "cortex").rename(self.tmp / "cortex.stub")
+        (self.tmp / "cortex.stub").write_text(cli)
+        (self.tmp / "download.sh").write_text(script or "")
+        curl = self.bin / "curl"
+        curl.write_text('#!/bin/sh\ncat "$HOME/download.sh"\n' if script else "#!/bin/sh\nexit 6\n")
+        curl.chmod(0o755)
+
+    def test_cortex_that_is_missing_or_cannot_start_is_not_reported_as_installed(self):
+        for case, setup in (
+            ("download fails", {}),
+            # Cortex Code's script leaves a binary built for another system in place.
+            ("cannot start", {"script": PUT_CORTEX_IN_LOCAL_BIN + "exit 1\n", "cli": "#!/bin/sh\nexit 127\n"}),
+        ):
+            with self.subTest(case):
+                self.tearDown()
+                self.setUp()
+                self.stub_download(**setup)
+                rc, out, _ = self.run_installer()
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("Could not install Cortex Code CLI", out)
+                self.assertNotIn("Cortex Code CLI installed", out)
+                self.assertNotIn("All done!", out)
+
+    def test_fresh_cortex_outside_path_installs_aim(self):
+        self.stub_download(PUT_CORTEX_IN_LOCAL_BIN)
+        # Only cortex is looked up in ~/.local/bin; other CLIs there stay undetected.
+        self.add_codex_stub("not installed")
+        (self.tmp / ".local" / "bin").mkdir(parents=True)
+        (self.bin / "codex").rename(self.tmp / ".local" / "bin" / "codex")
+        rc, out, calls = self.run_installer(self.FLAG)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.aim_installs(calls), [f"plugin install {AIM_SOURCE}"], out)
+        self.assertIn("Snowflake AIM plugin installed", out)
+        self.assertIn("Open a new terminal", out)
+        self.assertFalse((self.tmp / "codex.log").exists(), out)
+
+    def test_cortex_installed_by_a_script_that_then_fails_counts_as_installed(self):
+        # Without a terminal, Cortex Code's script fails at its PATH question, after installing.
+        self.stub_download(PUT_CORTEX_IN_LOCAL_BIN + "exit 1\n")
+        rc, out, _ = self.run_installer()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Cortex Code CLI installed", out)
+        self.assertIn("All done!", out)
+
+    def test_signal_during_cortex_install_stops_the_installer(self):
+        # macOS bash 3.2 carries on after Ctrl-C when the download's shell exits 130 itself.
+        self.stub_download(PUT_CORTEX_IN_LOCAL_BIN + 'exit "$STUB_EXIT"\n')
+        for signal_exit in (130, 143):  # SIGINT, SIGTERM
+            with self.subTest(signal_exit):
+                self.extra_env = {"STUB_EXIT": str(signal_exit)}
+                rc, out, calls = self.run_installer(self.FLAG)
+                self.assertEqual(rc, signal_exit, out)
+                self.assertEqual(calls, [], out)
+                self.assertNotIn("All done!", out)
 
 
 @unittest.skipUnless(POSIX and PWSH, "needs pwsh on macOS or Linux")
