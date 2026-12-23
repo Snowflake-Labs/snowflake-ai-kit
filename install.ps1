@@ -322,7 +322,7 @@ if (Test-Command "codex") {
         else { Write-Warn "Could not add Codex marketplace. Run: codex plugin marketplace add Snowflake-Labs/snowflake-ai-kit" }
     }
     $codexPlugins = & codex plugin list 2>$null
-    if ($codexPlugins -match "snowflake-cortex-code.*installed") {
+    if ($codexPlugins -match '^\s*snowflake-cortex-code@snowflake-ai-kit\s+installed([,\s]|$)') {
         Write-Ok "Codex plugin already installed"
     } else {
         & codex plugin add "snowflake-cortex-code@snowflake-ai-kit" 2>$null

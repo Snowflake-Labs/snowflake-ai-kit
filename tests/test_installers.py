@@ -34,6 +34,21 @@ fi
 exit 0
 """
 
+# `codex plugin list` also prints rows for plugins that aren't installed. Tests put this
+# plugin's row in $HOME/codex.row; the other rows must never count as this plugin.
+CODEX_STUB = """#!/bin/sh
+case "$1 $2" in
+  "plugin marketplace") echo "snowflake-ai-kit" ;;
+  "plugin list")
+    echo "snowflake-cortex-code@other-kit  installed, enabled  1.0.0  /path"
+    echo "other-snowflake-cortex-code@snowflake-ai-kit  installed, enabled  1.0.0  /path"
+    cat "$HOME/codex.row" ;;
+  "plugin add")
+    echo "$3" >> "$HOME/codex.log"
+    echo "$3  installed, enabled  3.7.2  /path" > "$HOME/codex.row" ;;
+esac
+"""
+
 # Lays down a fake AIM plugin whose dependency installers record that they ran.
 MAKE_AIM = """#!/bin/sh
 d="$HOME/.snowflake/cortex/plugins/snowflake-migration/hooks"
@@ -145,6 +160,33 @@ class InstallerHarness:
         _, out, calls = self.run_installer(self.CHECK, self.FLAG, aim_listed=True)
         self.assertIn("Snowflake AIM plugin installed", out)
         self.assertEqual(self.aim_installs(calls), [])
+
+    def add_codex_stub(self, status):
+        stub = self.bin / "codex"
+        stub.write_text(CODEX_STUB)
+        stub.chmod(0o755)
+        (self.tmp / "codex.row").write_text(f"snowflake-cortex-code@snowflake-ai-kit  {status}\n")
+
+    def run_with_codex(self):
+        rc, out, _ = self.run_installer()
+        self.assertEqual(rc, 0, out)
+        log = self.tmp / "codex.log"
+        return out, log.read_text().splitlines() if log.exists() else []
+
+    def test_codex_plugin_listed_as_not_installed_is_added_once(self):
+        self.add_codex_stub("not installed           /path/installed")
+        out, adds = self.run_with_codex()
+        self.assertEqual(adds, ["snowflake-cortex-code@snowflake-ai-kit"], out)
+        self.assertIn("Codex plugin installed (snowflake-cortex-code)", out)
+        out, adds = self.run_with_codex()
+        self.assertEqual(len(adds), 1, out)
+        self.assertIn("Codex plugin already installed", out)
+
+    def test_disabled_codex_plugin_is_left_alone(self):
+        self.add_codex_stub("installed, disabled  3.7.2  /path")
+        out, adds = self.run_with_codex()
+        self.assertEqual(adds, [], out)
+        self.assertIn("Codex plugin already installed", out)
 
     def test_help_documents_flag(self):
         _, out, _ = self.run_installer(self.HELP)
