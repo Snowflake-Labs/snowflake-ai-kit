@@ -1,11 +1,11 @@
 ---
 name: cortex-run
-description: "ONLY load this skill when the user explicitly types $cortex-run, /cortex-run, or /snowflake-cortex-code:cortex-run (Devin CLI and Desktop). NEVER load this skill from auto-routing hooks or keyword matching. For auto-routed prompts, use snowflake-cortex-code:cortex-router instead."
+description: "ONLY load this skill when the user explicitly types $cortex-run, /cortex-run, or /snowflake-cortex-code:cortex-run (Devin CLI and Desktop). NEVER load this skill from auto-routing hooks or keyword matching. For auto-routed prompts, use snowflake-cortex-code:cortex-router-fork in Claude Code and snowflake-cortex-code:cortex-router in other agents instead."
 license: Proprietary. See LICENSE-SKILLS.md for complete terms
 user-invocable: true
 metadata:
   author: Snowflake
-  version: 3.7.2
+  version: 3.8.0
 ---
 
 # Cortex Code (Explicit Invocation)
@@ -176,6 +176,6 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/run_python.sh" "${CLAUDE_PLUGIN_ROOT}/script
 
 ## Notes
 
-- This skill is for **explicit** invocation only. Auto-routing is handled separately by the prompt filter hook + cortex-router skill.
+- This skill is for **explicit** invocation only. Auto-routing is handled separately by the prompt filter hook + cortex-router skill (cortex-router-fork in Claude Code).
 - Use `--resume-last` for follow-up prompts so Cortex retains conversation context. For new topics, omit it and include relevant context in the prompt instead.
 - In Claude Code and Devin, security envelope enforcement uses `--permission-prompt-tool stdio` — every tool call is gated by `envelope_policy.decide()` at the process boundary. In Codex (`--codex`), tool calls are auto-approved and only the envelope selection is validated.

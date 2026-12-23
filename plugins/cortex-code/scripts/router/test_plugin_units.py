@@ -1051,23 +1051,77 @@ def test_codex_plugin_manifest():
         results.append(expect("codex_manifest: name matches Claude plugin",
                               data["name"], claude_data["name"]))
 
-    # Version must match across all three locations
+    # Version must match across the three manifests and both router skills
     claude_manifest_path = plugin_root / ".claude-plugin" / "plugin.json"
-    skill_md_path = plugin_root / "skills" / "cortex-router" / "SKILL.md"
+    devin_manifest_path = plugin_root / ".devin-plugin" / "plugin.json"
     versions = {}
     if claude_manifest_path.exists():
         versions["claude-plugin"] = json.loads(claude_manifest_path.read_text())["version"]
     versions["codex-plugin"] = data["version"]
-    if skill_md_path.exists():
-        for line in skill_md_path.read_text().splitlines():
-            stripped = line.strip()
-            if stripped.startswith("version:"):
-                versions["SKILL.md"] = stripped.split(":", 1)[1].strip()
-                break
+    if devin_manifest_path.exists():
+        versions["devin-plugin"] = json.loads(devin_manifest_path.read_text())["version"]
+    for label, skill_name in (("SKILL.md", "cortex-router"), ("fork SKILL.md", "cortex-router-fork")):
+        skill_md_path = plugin_root / "skills" / skill_name / "SKILL.md"
+        if skill_md_path.exists():
+            for line in skill_md_path.read_text().splitlines():
+                stripped = line.strip()
+                if stripped.startswith("version:"):
+                    versions[label] = stripped.split(":", 1)[1].strip()
+                    break
     unique_versions = set(versions.values())
     results.append(expect(
-        f"version_sync: all 3 locations match ({versions})",
+        f"version_sync: all {len(versions)} locations match ({versions})",
         len(unique_versions), 1))
+
+    return results
+
+
+# ── Claude Code router fork skill ─────────────────────────────────
+
+def _frontmatter_fields(text):
+    """Top-level `key: value` pairs of a SKILL.md frontmatter, without PyYAML."""
+    lines = text.splitlines()
+    fields = {}
+    if not lines or lines[0].strip() != "---":
+        return fields
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if line[:1] in (" ", "\t") or ":" not in line:
+            continue
+        key, value = line.split(":", 1)
+        fields[key.strip()] = value.strip().strip("\"'")
+    return fields
+
+
+def test_router_fork_skill():
+    """cortex-router-fork frontmatter, script references and per-host instructions."""
+    results = []
+    skills = Path(__file__).parent.parent.parent / "skills"
+    fork_path = skills / "cortex-router-fork" / "SKILL.md"
+    router_path = skills / "cortex-router" / "SKILL.md"
+    results.append(expect("router_fork: fork SKILL.md exists", fork_path.exists(), True))
+    results.append(expect("router_fork: router SKILL.md exists", router_path.exists(), True))
+    if not (fork_path.exists() and router_path.exists()):
+        return results
+
+    fork_text = fork_path.read_text()
+    fields = _frontmatter_fields(fork_text)
+    for key, want in (("context", "fork"), ("model", "haiku"), ("effort", "low"),
+                      ("user-invocable", "false")):
+        results.append(expect(f"router_fork: frontmatter {key}: {want}", fields.get(key), want))
+
+    # Both router skills must drive the same two scripts, so they can't drift apart.
+    for label, text in (("cortex-router-fork", fork_text), ("cortex-router", router_path.read_text())):
+        for script in ("route_request.py", "execute_cortex.py"):
+            results.append(expect(f"router_fork: {label} mentions {script}", script in text, True))
+
+    import hosts
+    for name, want in (("claude_code", True), ("codex", False), ("devin_cli", False)):
+        text = hosts.by_name(name).routing_instruction("/tmp/plugin")
+        verb = "names" if want else "omits"
+        results.append(expect(f"router_fork: {name} instruction {verb} cortex-router-fork",
+                              "cortex-router-fork" in text, want))
 
     return results
 
@@ -1597,6 +1651,7 @@ def run_tests():
     all_results.extend(test_model_effort_and_ro_default())
     all_results.extend(test_codex_plugin_manifest())
     all_results.extend(test_codex_marketplace_json())
+    all_results.extend(test_router_fork_skill())
     all_results.extend(test_codex_hook_input_format())
     all_results.extend(test_host_detection_edge_cases())
     all_results.extend(test_codex_skill_namespace_consistency())

@@ -11,7 +11,7 @@ The default backend is the local CLI. An opt-in remote backend delegates to a ho
 
 A lightweight keyword filter (`prompt_filter.py`) runs on every prompt as a `UserPromptSubmit` hook. When it detects Snowflake-related patterns, it tells your agent how to hand the prompt to Cortex Code:
 
-- **Claude Code** loads the `cortex-router` skill, which runs the routing check and then Cortex Code.
+- **Claude Code** loads the `cortex-router-fork` skill, which runs the routing check and then Cortex Code in a forked Haiku subagent, so neither the check nor Cortex's raw output enters the main session's context. It uses the RO envelope unless the main session tags the request as a change.
 - **OpenAI Codex**, **Devin CLI**, and **Devin Desktop** get the same steps as direct commands with the plugin's script paths filled in.
 
 Examples that auto-route:

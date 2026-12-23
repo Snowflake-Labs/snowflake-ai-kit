@@ -229,7 +229,7 @@ class BackendTests(unittest.TestCase):
             self.assertIsNone(backend.local_execution_error())
 
     def test_local_routing_instructions_unchanged_for_both_hosts(self):
-        for settings, expected in (({"CLAUDECODE": "1"}, "cortex-router skill"),
+        for settings, expected in (({"CLAUDECODE": "1"}, "snowflake-cortex-code:cortex-router-fork"),
                                    ({"PLUGIN_ROOT": str(PLUGIN_DIR)}, "--codex")):
             with self.subTest(settings=settings), patch.dict(os.environ, settings, clear=True), \
                     patch.object(prompt_filter, "_detected_claude_code_from_stdin", False):
