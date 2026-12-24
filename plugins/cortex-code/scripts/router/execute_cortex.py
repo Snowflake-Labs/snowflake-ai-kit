@@ -616,12 +616,13 @@ def _run_codex_mode(args):
         return 1
 
     try:
-        stdout = completed.stdout.decode("utf-8")
+        # Decoding bytes keeps \r\n and \r. Convert them like subprocess text mode does.
+        stdout = completed.stdout.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError:
         print(json.dumps({"session_id": None, "events": [], "permission_decisions": [],
                           "final_result": None, "error": INVALID_OUTPUT_ERROR}, indent=2))
         return 1
-    stderr = completed.stderr.decode("utf-8", errors="replace")
+    stderr = completed.stderr.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
     # Parse all stdout lines
     results = {

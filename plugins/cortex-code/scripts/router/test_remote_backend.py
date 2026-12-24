@@ -528,6 +528,17 @@ class HookProcessTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 1, process.stdout)
                 self.assertIn("caf\ufffd failed", result["error"])
 
+    def test_local_execution_treats_carriage_returns_as_line_breaks(self):
+        for host_args in (("--codex",), ()):
+            with self.subTest("progress text before the answer", host_args=host_args):
+                process, _, result = self.run_with_cortex_output(
+                    host_args, b'Working...\r{"type":"result","result":"ok"}\n')
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(result["final_result"], "ok")
+            with self.subTest("error text", host_args=host_args):
+                _, _, result = self.run_with_cortex_output(host_args, stderr=b"one\r\ntwo\r\n")
+                self.assertEqual(result["error"], "one\ntwo\n")
+
 
 class PackagingTests(unittest.TestCase):
     @unittest.skipIf(yaml is None, "PyYAML is installed by CI for frontmatter validation")
