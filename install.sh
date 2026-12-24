@@ -62,11 +62,14 @@ install_snowflake_cli() {
   msg "Installing Snowflake CLI..."
   if check_cmd pipx; then
     pipx install snowflake-cli && ok "Snowflake CLI installed via pipx" && return 0
-  elif check_cmd pip3; then
+  fi
+  if check_cmd pip3; then
     pip3 install snowflake-cli && ok "Snowflake CLI installed via pip3" && return 0
-  elif check_cmd pip; then
+  fi
+  if check_cmd pip; then
     pip install snowflake-cli && ok "Snowflake CLI installed via pip" && return 0
-  elif check_cmd brew; then
+  fi
+  if check_cmd brew; then
     brew tap snowflakedb/snowflake-cli && brew install snowflake-cli && ok "Snowflake CLI installed via brew" && return 0
   fi
   die "Could not install Snowflake CLI. See $TROUBLESHOOT"
@@ -225,7 +228,10 @@ if $CHECK_ONLY; then
 fi
 
 step "Installing core CLIs..."
+# pip exits 1 on Ctrl-C, like any other failure. Stop then instead of trying the next tool.
+trap 'exit 130' INT
 install_snowflake_cli
+trap - INT
 install_cortex_code_cli
 
 if $INCLUDE_AIM; then
