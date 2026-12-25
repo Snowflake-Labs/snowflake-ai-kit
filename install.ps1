@@ -151,9 +151,31 @@ function Install-CortexCodeCLI {
         Invoke-WebRequest -Uri "https://ai.snowflake.com/static/cc-scripts/install.ps1" -OutFile $tempScript -UseBasicParsing
         & $tempScript
         Remove-Item $tempScript -ErrorAction SilentlyContinue
-        if ($LASTEXITCODE -eq 0) { Write-Ok "Cortex Code CLI installed"; return $true }
     }
     catch { }
+    # Cortex Code's script doesn't call exit when it succeeds, so $LASTEXITCODE comes from its
+    # last native command. Check that cortex runs instead. If the user declined its PATH
+    # question, cortex is only in its shim folder: use it for the rest of this run, so AIM can
+    # still be installed, without changing PATH, which other CLIs are detected on.
+    $onPath = Test-Command "cortex"
+    if (-not $onPath -and $env:LOCALAPPDATA) {
+        $shimDir = Join-Path $env:LOCALAPPDATA "cortex\bin"
+        $script:CortexShim = @("cortex.cmd", "cortex") | ForEach-Object { Join-Path $shimDir $_ } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if ($script:CortexShim) { function script:cortex { & $script:CortexShim @args } }
+    }
+    if (Test-Command "cortex") {
+        $global:LASTEXITCODE = 1
+        try { & cortex --version *> $null } catch { }
+        if ($LASTEXITCODE -eq 0) {
+            Write-Ok "Cortex Code CLI installed"
+            if (-not $onPath) {
+                Write-Warn "cortex is in $shimDir, which is not on this window's PATH. Open a new terminal."
+                Write-Msg "  If it still isn't found, add that folder to your PATH."
+            }
+            return $true
+        }
+    }
     Write-Err "Could not install Cortex Code CLI. See $Troubleshoot"
 }
 
