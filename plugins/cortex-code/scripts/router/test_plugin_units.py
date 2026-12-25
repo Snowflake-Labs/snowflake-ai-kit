@@ -1573,6 +1573,23 @@ def test_windows_cmd_compatibility():
         "win_cmd: discover_cortex._cortex_cmd on macOS with resolved path",
         cmd, ["/usr/local/bin/cortex", "skill", "list"]))
 
+    # A slow cold start must not make discovery treat an installed CLI as missing (#68)
+    def slow_cli(cmd, timeout, **_):
+        needed = 13 if "--version" in cmd else 20
+        if timeout < needed:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 0, "[BUNDLED]\n - demo: /skills/demo\n", "")
+
+    with patch("discover_cortex.shutil.which", return_value=UNIX_PATH), \
+         patch("discover_cortex.platform.system", return_value="Linux"), \
+         patch("discover_cortex.subprocess.run", side_effect=slow_cli), \
+         patch("discover_cortex.read_skill_metadata", return_value={"name": "demo"}), \
+         patch.dict(os.environ, {"CORTEX_PLUGIN_BACKEND": "local"}):
+        skills = discover_cortex.discover_cortex_skills()
+    results.append(expect(
+        "win_cmd: discovery finds skills when the CLI starts slowly",
+        skills, {"demo": {"name": "demo"}}))
+
     return results
 
 

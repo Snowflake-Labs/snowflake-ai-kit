@@ -51,7 +51,7 @@ def run_command(cmd):
             shell=False,
             capture_output=True,
             text=True,
-            timeout=10
+            timeout=30  # `skill list` runs longer than `--version`, which can take ~13s cold.
         )
         return result.stdout, result.stderr, result.returncode
     except subprocess.TimeoutExpired:
@@ -76,7 +76,9 @@ def discover_cortex_skills():
             )
             if check.returncode != 0:
                 cortex_missing = True
-        except (subprocess.TimeoutExpired, OSError):
+        except subprocess.TimeoutExpired:
+            pass  # A cold start can take ~13s; cortex is on PATH, so treat it as installed.
+        except OSError:
             cortex_missing = True
 
     if cortex_missing:
