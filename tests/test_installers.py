@@ -230,6 +230,14 @@ class InstallShTests(InstallerHarness, unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(tools, ["pipx install snowflake-cli"])
 
+    def test_snow_install_stops_the_installer_when_every_tool_fails(self):
+        rc, out, tools = self.run_without_snow()
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(tools, ["pipx install snowflake-cli", "pip3 install snowflake-cli",
+                                 "pip install snowflake-cli", "brew tap snowflakedb/snowflake-cli"])
+        self.assertIn("Could not install Snowflake CLI", out)
+        self.assertNotIn("All done!", out)
+
     @unittest.skipIf(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, "Ctrl-C is ignored here")
     def test_ctrl_c_during_snow_install_does_not_try_the_next_tool(self):
         # Like pip, the stub exits 1 on Ctrl-C instead of dying from the signal.

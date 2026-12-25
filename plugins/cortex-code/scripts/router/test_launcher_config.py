@@ -516,6 +516,34 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertIn("1 skills: demo", result.stdout, result.stderr)
 
+    def test_session_start_ends_without_skills_when_the_cli_hangs(self):
+        import discover_cortex
+        self.install_cortex()
+        for list_hangs, reason in ((True, "Command timed out"), (False, "cannot list skills")):
+            calls, waits, output, errors = [], [], io.StringIO(), io.StringIO()
+
+            def launch(cmd, timeout, **_):
+                calls.append(cmd[cmd.index(str(self.cli)) + 1:])  # Drop the Windows cmd.exe prefix.
+                if "--version" in cmd or list_hangs:
+                    waits.append(timeout)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                return subprocess.CompletedProcess(cmd, 1, "", reason)
+
+            with self.subTest(list_hangs=list_hangs), \
+                 patch.object(discover_cortex.shutil, "which", return_value=str(self.cli)), \
+                 patch.object(discover_cortex.subprocess, "run", side_effect=launch), \
+                 patch.object(discover_cortex, "get_cortex_share_dir", return_value=self.share), \
+                 patch.object(discover_cortex.os, "getcwd", return_value=str(self.root)), \
+                 patch.object(sys, "argv", ["discover_cortex.py", "--cache-dir", str(self.cache)]), \
+                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                self.assertEqual(discover_cortex.main(), 0)
+                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(errors.getvalue(), "Discovering Cortex Code capabilities...\n"
+                                                    f"Error running cortex skill list: {reason}\n")
+                self.assertEqual(calls, [["--version"], ["skill", "list"]])
+                self.assertLessEqual(sum(waits), 35)
+                self.assertFalse((self.cache / "cortex-capabilities.json").exists())
+
     def test_session_start_survives_failure_to_read_skill_folders(self):
         self.install_cortex()
 
