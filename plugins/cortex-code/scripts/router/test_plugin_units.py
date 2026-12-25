@@ -892,7 +892,7 @@ def test_model_effort_and_ro_default():
 
     def mock_run(cmd, **kwargs):
         seen["codex"] = list(cmd)
-        return types.SimpleNamespace(returncode=0, stdout=json.dumps({"type": "result", "subtype": "success", "result": "ok"}) + "\n", stderr="")
+        return types.SimpleNamespace(returncode=0, stdout=b'{"type": "result", "subtype": "success", "result": "ok"}\n', stderr=b"")
 
     args = types.SimpleNamespace(prompt="list databases", connection=None, envelope="RO", resume_last=False,
                                  resume_session_id=None, codex=True, host=None, model="claude-opus", effort="low")

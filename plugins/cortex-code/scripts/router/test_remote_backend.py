@@ -452,6 +452,93 @@ class HookProcessTests(unittest.TestCase):
                 self.assertIn("Remote MCP mode is selected", json.loads(process.stdout)["error"])
                 self.assertFalse((self.home / ".claude").exists())
 
+    def run_with_cortex_output(self, host_args, stdout=b"", stderr=b"", **settings):
+        """Run execute_cortex.py against a stub CLI that emits these exact bytes (stderr: and fails)."""
+        (self.home / "stdout.bin").write_bytes(stdout)
+        (self.home / "stderr.bin").write_bytes(stderr)
+        (self.home / "calls").unlink(missing_ok=True)
+        stub = self.home / "stub.py"
+        stub.write_text(
+            "import sys\n"
+            "from pathlib import Path\n"
+            "if '--version' in sys.argv: sys.exit()\n"
+            "Path('calls').write_text(' '.join(sys.argv[1:]))\n"
+            "sys.stdin.readline()\n"
+            "sys.stdout.buffer.write(Path('stdout.bin').read_bytes())\n"
+            "stderr = Path('stderr.bin').read_bytes()\n"
+            "sys.stderr.buffer.write(stderr)\n"
+            "sys.exit(3 if stderr else 0)\n", encoding="utf-8")
+        bin_dir = self.home / "empty-bin"
+        bin_dir.mkdir(exist_ok=True)
+        if os.name == "nt":
+            (bin_dir / "cortex.cmd").write_text(f'@"{sys.executable}" "{stub}" %*\n')
+        else:
+            cortex = bin_dir / "cortex"
+            cortex.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{stub}" "$@"\n')
+            cortex.chmod(0o755)
+        process = self.run_script(
+            "execute_cortex.py", args=("--prompt", "show warehouses", *host_args),
+            settings={"CORTEX_PLUGIN_BACKEND": None, "CORTEX_PLUGIN_MCP_TOOL": None, **settings})
+        self.assertTrue((self.home / "calls").exists(), process.stdout + process.stderr)
+        self.assertIn("--output-format stream-json", (self.home / "calls").read_text())
+        progress, brace, result = process.stdout.partition("{\n")
+        self.assertTrue(brace, process.stdout + process.stderr)
+        return process, progress, json.loads(brace + result)
+
+    def test_local_execution_keeps_non_ascii_answers_on_a_legacy_code_page(self):
+        # Windows pipes default to a code page such as cp1252 before Python 3.15. It can't encode the
+        # progress arrow or decode every UTF-8 byte of Cortex's answer (the closing quote has 0x9D).
+        # PYTHONIOENCODING sets the script's own streams. Reading Cortex uses the locale: Windows has
+        # its own, macOS takes LC_ALL. Without that locale the raw case still passes but proves less.
+        # Cortex may also send U+FFFD itself; that is valid UTF-8.
+        answer = "\u2018Q4\u2019 \u201crows\u201d \u2265 5 \ufffd"
+        # Escaped JSON can also carry half of an emoji, which no encoding accepts.
+        for text, raw in ((answer + " \ud83d", False), (answer, True)):
+            events = ({"type": "system", "subtype": "init", "session_id": "s1"},
+                      {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}},
+                      {"type": "result", "result": text})
+            output = b"".join(json.dumps(event, ensure_ascii=not raw).encode("utf-8") + b"\n" for event in events)
+            for host_args in (("--codex",), ()):
+                with self.subTest(raw=raw, host_args=host_args):
+                    process, progress, result = self.run_with_cortex_output(
+                        host_args, output, PYTHONUTF8=None, PYTHONIOENCODING="cp1252", LC_ALL="ru_RU.CP1251")
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    self.assertEqual(result["final_result"], text)
+                    if host_args:
+                        self.assertIn("\u2192 Running Cortex", progress)
+                        self.assertIn(f"[Cortex] {answer}", progress)
+                    else:
+                        self.assertIn(f"[Cortex] {answer}", process.stderr)
+
+    def test_local_execution_rejects_answers_that_are_not_utf8(self):
+        # A replacement character in the answer or a tool call must never pass as Cortex's own text.
+        for host_args in (("--codex",), ()):
+            with self.subTest(host_args=host_args):
+                process, _, result = self.run_with_cortex_output(
+                    host_args, b'{"type":"result","result":"caf\xe9"}\n')
+                self.assertEqual(process.returncode, 1, process.stdout)
+                self.assertIsNone(result["final_result"])
+                self.assertIn("not valid UTF-8", result["error"])
+
+    def test_local_execution_shows_cortex_errors_that_are_not_utf8(self):
+        # For example a localized cmd.exe message.
+        for host_args in (("--codex",), ()):
+            with self.subTest(host_args=host_args):
+                process, _, result = self.run_with_cortex_output(host_args, stderr=b"caf\xe9 failed\n")
+                self.assertEqual(process.returncode, 1, process.stdout)
+                self.assertIn("caf\ufffd failed", result["error"])
+
+    def test_local_execution_treats_carriage_returns_as_line_breaks(self):
+        for host_args in (("--codex",), ()):
+            with self.subTest("progress text before the answer", host_args=host_args):
+                process, _, result = self.run_with_cortex_output(
+                    host_args, b'Working...\r{"type":"result","result":"ok"}\n')
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(result["final_result"], "ok")
+            with self.subTest("error text", host_args=host_args):
+                _, _, result = self.run_with_cortex_output(host_args, stderr=b"one\r\ntwo\r\n")
+                self.assertEqual(result["error"], "one\ntwo\n")
+
 
 class PackagingTests(unittest.TestCase):
     @unittest.skipIf(yaml is None, "PyYAML is installed by CI for frontmatter validation")
