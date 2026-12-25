@@ -570,6 +570,46 @@ def test_contextual_routing():
     route, confidence = analyze_with_llm_logic("move this to the staging environment", {})
     results.append(expect("routing: 'stage' alone -> claude", route, "claude"))
 
+    # Local sessions cache skill triggers. Common words in them must not route other work.
+    skills = {
+        "sharing": {"triggers": ["how to share a table", "new plan", "share"]},
+        "apps": {"triggers": ["build an app in a stage", "style"]},
+        "access": {"triggers": ["orphaned grants", "which object is\n  most trusted"]},
+    }
+    one_word = {"demo": {"triggers": ["a", "in", "table", "", " ", "--"]}, "empty": {"triggers": []}}
+    unrelated = [
+        "Show me how to build responsive tables in React",
+        "Show me how to style HTML tables with CSS",
+        "Show me the Django models and their tables",
+        "Show me the new planner tables",  # "new plan" is only part of "new planner"
+        "fix the bug in auth.py",
+        "write a unit test",
+    ]
+    for name, cache in (("no skills", {}), ("skills", skills), ("one-word triggers", one_word)):
+        for prompt in unrelated:
+            results.append(expect(f"routing: {name}: {prompt!r} -> claude",
+                                  analyze_with_llm_logic(prompt, cache)[0], "claude"))
+
+    # A whole trigger phrase still routes, in any case and across a line break.
+    for prompt in ("Which roles have ORPHANED grants?", "Tell me which object is most trusted"):
+        results.append(expect(f"routing: trigger phrase: {prompt!r} -> cortex",
+                              analyze_with_llm_logic(prompt, skills)[0], "cortex"))
+        results.append(expect(f"routing: no skills: {prompt!r} -> claude",
+                              analyze_with_llm_logic(prompt, {})[0], "claude"))
+
+    # Naming Snowflake still routes when the prompt also names local tools.
+    prompt = "Load a CSV from GitHub into a Snowflake stage"
+    results.append(expect("routing: Snowflake and GitHub, skills -> cortex",
+                          analyze_with_llm_logic(prompt, skills)[0], "cortex"))
+
+    # Snowflake names the prompt hook already matches route with or without skills.
+    for prompt in ("Create a semantic view for revenue by region",
+                   "Convert this table to an Iceberg table",
+                   "How do I build an array of dates using snowsql?"):
+        for name, cache in (("no skills", {}), ("skills", skills)):
+            results.append(expect(f"routing: {name}: {prompt!r} -> cortex",
+                                  analyze_with_llm_logic(prompt, cache)[0], "cortex"))
+
     return results
 
 

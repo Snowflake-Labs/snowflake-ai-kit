@@ -5,6 +5,7 @@ Uses semantic understanding rather than simple keyword matching.
 """
 
 import json
+import re
 import sys
 import argparse
 from pathlib import Path
@@ -26,6 +27,7 @@ SNOWFLAKE_INDICATORS_STRONG = [
     "snowflake database", "snowflake schema", "snowflake table",
     "data governance", "data quality", "trust my data",
     "ml function", "classification", "forecasting",
+    "semantic view", "iceberg table", "snowsql",
 ]
 
 # Contextual indicators — only count when a strong indicator is also present.
@@ -94,11 +96,20 @@ def analyze_with_llm_logic(prompt, capabilities):
         if indicator in prompt_lower:
             claude_score += 2
 
-    # Check against Cortex skill triggers
+    # Check against Cortex skill triggers. If the prompt names Snowflake or Cortex, one
+    # trigger word is enough. Otherwise it must contain a whole phrase of two or more
+    # words: triggers are full of words like "a", "in" and "task".
+    names_snowflake = "snowflake" in prompt_lower or "cortex" in prompt_lower
     for skill_name, skill_info in capabilities.items():
         for trigger in skill_info.get("triggers", []):
             trigger_lower = trigger.lower()
-            if trigger_lower in prompt_lower or any(word in prompt_lower for word in trigger_lower.split()):
+            words = trigger_lower.split()
+            if names_snowflake:
+                matched = trigger_lower in prompt_lower or any(word in prompt_lower for word in words)
+            else:
+                phrase = r"\s+".join(re.escape(word) for word in words)
+                matched = len(words) > 1 and re.search(rf"(?<!\w){phrase}(?!\w)", prompt_lower)
+            if matched:
                 snowflake_score += 2
                 break
 
