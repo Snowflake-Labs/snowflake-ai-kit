@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -197,6 +198,39 @@ class InstallerHarness:
 @unittest.skipUnless(POSIX, "stub CLIs need a POSIX shell")
 class InstallShTests(InstallerHarness, unittest.TestCase):
     FLAG, CHECK, HELP = "--include-aim", "--check", "--help"
+
+    def run_without_snow(self, **tools):
+        """Each tool that can install snow logs its call, then exits 1 unless given a script."""
+        (self.bin / "snow").unlink()
+        log = self.tmp / "tools.log"
+        for name in ("pipx", "pip3", "pip", "brew"):
+            stub = self.bin / name
+            stub.write_text(f'#!/bin/sh\necho "{name} $*" >> "{log}"\n{tools.get(name, "exit 1")}\n')
+            stub.chmod(0o755)
+        rc, out, _ = self.run_installer()
+        return rc, out, log.read_text().splitlines()
+
+    def test_snow_install_tries_the_next_tool_when_one_fails(self):
+        # Homebrew's pip3 refuses with "error: externally-managed-environment".
+        rc, out, tools = self.run_without_snow(brew="exit 0")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(tools, ["pipx install snowflake-cli", "pip3 install snowflake-cli",
+                                 "pip install snowflake-cli", "brew tap snowflakedb/snowflake-cli",
+                                 "brew install snowflake-cli"])
+        self.assertIn("Snowflake CLI installed via brew", out)
+        self.assertIn("All done!", out)
+
+    def test_snow_install_stops_at_the_first_tool_that_works(self):
+        rc, out, tools = self.run_without_snow(pipx="exit 0")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(tools, ["pipx install snowflake-cli"])
+
+    @unittest.skipIf(signal.getsignal(signal.SIGINT) == signal.SIG_IGN, "Ctrl-C is ignored here")
+    def test_ctrl_c_during_snow_install_does_not_try_the_next_tool(self):
+        # Like pip, the stub exits 1 on Ctrl-C instead of dying from the signal.
+        rc, out, tools = self.run_without_snow(pipx="kill -INT $PPID\nexit 1", pip3="exit 0")
+        self.assertEqual(rc, 130, out)
+        self.assertEqual(tools, ["pipx install snowflake-cli"])
 
     def command(self, *args):
         return ["bash", str(REPO_ROOT / "install.sh"), *args]
