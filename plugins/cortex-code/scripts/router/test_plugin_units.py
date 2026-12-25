@@ -602,7 +602,10 @@ def test_contextual_routing():
                    "Write a Snowpark job that reads from Postgres",
                    "Run SELECT CURRENT_ROLE() in SnowSQL",
                    "Create a semantic view from the dbt models in this GitHub repo",
-                   "Replicate Redis metrics to Iceberg tables"):
+                   "Replicate Redis metrics to Iceberg tables",
+                   "Build a React frontend that calls Cortex Analyst",
+                   "ALTER SEMANTIC   VIEW orders RENAME TO sales",
+                   "Create an Iceberg\ntable from the MySQL extract"):
         results.append(expect(f"routing: feature name: {prompt!r} -> cortex",
                               analyze_with_llm_logic(prompt, skills)[0], "cortex"))
 

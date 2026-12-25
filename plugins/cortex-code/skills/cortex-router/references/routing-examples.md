@@ -28,7 +28,7 @@
 
 ### 6. Data Governance
 **User:** "Show me the data governance policies for sensitive columns"
-**Confidence:** 80% — "data governance" suggests Snowflake context.
+**Confidence:** 100% — "data governance" is a Snowflake indicator.
 
 ---
 

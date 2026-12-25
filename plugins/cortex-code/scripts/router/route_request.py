@@ -98,7 +98,9 @@ def analyze_with_llm_logic(prompt, capabilities):
     # Check against Cortex skill triggers. If the prompt names Snowflake or one of its
     # features, one trigger word is enough. Otherwise it must contain a whole phrase of two
     # or more words: triggers are full of words like "a", "in" and "task".
-    names_snowflake = any(name in prompt_lower for name in (
+    # The prompt hook accepts any whitespace inside a name, so collapse it here too.
+    one_line = " ".join(prompt_lower.split())
+    names_snowflake = any(name in one_line for name in (
         "snowflake", "cortex", "snowpark", "snowsql", "semantic view", "iceberg table"))
     for skill_name, skill_info in capabilities.items():
         for trigger in skill_info.get("triggers", []):
