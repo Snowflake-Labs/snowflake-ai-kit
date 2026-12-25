@@ -12,7 +12,7 @@ Developer tools for building on Snowflake with AI coding agents. Includes:
 
 ```
 plugins/
-  cortex-code/                                ← Claude Code + Codex + Devin (CLI and Desktop) plugin (v3.7.2)
+  cortex-code/                                ← Claude Code + Codex + Devin (CLI and Desktop) plugin (v3.7.3)
     .claude-plugin/plugin.json                ← Claude Code manifest
     .codex-plugin/plugin.json                 ← Codex manifest
     .devin-plugin/plugin.json                 ← Devin manifest (Devin reads it instead of .claude-plugin); setup notice for the Marketplace
@@ -69,7 +69,7 @@ tests/
 - `prompt_filter.py` — reads `message` field from stdin JSON. Returns `additionalContext` for Snowflake-related prompts, `{}` otherwise. Everything that differs by agent comes from the detected Host in `hosts.py`.
 - `hosts.py` — one `Host` per agent (Claude Code, Codex, Devin CLI): detection, routing instruction, install message, MCP config locations, entrypoint label. Devin CLI is detected first because it also sets Claude-compatible env vars and payload fields. Devin doesn't expand `${CLAUDE_PLUGIN_ROOT}` in the agent's shell, so its instruction uses absolute paths. Add a new agent here, not as branches in callers.
 - `workloads.py` — what kind of Cortex work a prompt is, independent of the Host. `GENERAL` is today's routing; `MIGRATION` hands database migrations to Snowflake AIM and requires the `RW` envelope and resumed sessions. Only hosts with `supports_workloads` (Devin CLI) classify prompts, so Claude Code and Codex route exactly as before. `route_request.py --host devin_cli` applies the same rule.
-- `discover_cortex.py` — finds Cortex CLI binary and parses skill output. Has Windows/macOS/Linux path handling.
+- `discover_cortex.py` — finds Cortex CLI binary and parses skill output. SessionStart reuses discovery for the first 24 hours if the CLI, installed version directories, working directory and skill folders match. It compares folder names and `SKILL.md` content one level deep (two in the stage and remote caches), not times, because the CLI may rewrite files unchanged. For plugins, that only notices an install or removal. Routing can read the same entry for up to 48 hours from discovery. Hits never extend either deadline. Has Windows/macOS/Linux path handling.
 - `execute_cortex.py` — spawns `cortex` CLI subprocess. Key behaviors: credential path blocking (`CREDENTIAL_PATTERNS`), break-on-result, `process.terminate()` cleanup. The `stdin=DEVNULL` fix prevents the subprocess from stealing terminal input — do not remove it.
 - `route_request.py` — scores prompts via keyword indicators and skill trigger matching. Known issue: single-word trigger matching in `decide_route` (the `trigger_lower.split()` check) can produce false positives.
 - `scripts/run_python.sh` selects Python 3 before running hooks/skill commands exactly once; never fall back to another interpreter after a script error. It picks the first Python 3 with PyYAML on PATH, otherwise the first Python 3 (issue #54).

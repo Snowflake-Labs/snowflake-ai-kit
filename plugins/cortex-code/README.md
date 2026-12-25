@@ -247,7 +247,22 @@ The existing Codex execution path still auto-approves individual tool calls; thi
 change validates configuration and the selected envelope before launching it,
 but does not add per-tool envelope enforcement to that path.
 
-Local skill discovery runs automatically on session start. To force a re-discovery, start a new session. Remote mode skips it and lets the hosted agent discover its own skills. Restart the agent after changing backend settings. Remote continuation uses the returned `thread_id` only when the server advertises support; local `--resume-last` is unchanged.
+Local sessions reuse skill discovery for 24 hours if the Cortex CLI file, installed version directories, working directory and watched skill folders stay the same. The cache holds one result. Starting in another directory runs discovery again and replaces that result on success.
+
+Routing can use the result for up to 48 hours from discovery so a session that starts just before the 24-hour mark can keep using it. To refresh sooner, delete `cortex-capabilities.json` from the cache directory (`~/.cache/cortex-skill` by default), then start a new session.
+
+Adding or removing a skill folder, or changing the content of its `SKILL.md`, starts a new discovery at the next session if the folder sits directly in one of these:
+
+- `bundled_skills` in each installed version directory
+- `~/.snowflake/cortex` and its `skills`, `stage_cache` and `remote_cache` folders
+- `~/.claude/skills`
+- `.cortex/skills`, `.claude/skills`, `.agents/skills` and `.snowflake/cortex/skills` in the working directory
+
+A change to `~/.snowflake/cortex/skills.json`, where Cortex Code registers added skills, does the same. So does installing or removing a plugin in `~/.snowflake/cortex/plugins`. If `SNOWFLAKE_HOME` is set, its `cortex` folder replaces `~/.snowflake/cortex`, including for `skills.json` and `plugins`. In `stage_cache` and `remote_cache`, a folder without its own `SKILL.md` is checked one level deeper, such as `stage_cache/<stage>/<skill>`. Other changes can go unnoticed until the next discovery: skills nested deeper, skills inside an installed plugin, links that lead out of `stage_cache` or `remote_cache`, skills added inside a folder registered from elsewhere, project plugins, skills in a parent of the working directory, and files other than `SKILL.md`. Only the size and first 1 MiB of `SKILL.md` and `skills.json` are compared. Each watched folder is checked up to 2,000 files and folders, a limit that a cache shares across both levels.
+
+Discovery keeps details only for bundled skills, so adding another skill reruns discovery but does not change the routing result.
+
+Remote mode skips local discovery and lets the hosted agent discover its own skills. Restart the agent after changing backend settings. Remote continuation uses the returned `thread_id` only when the server advertises support; local `--resume-last` is unchanged.
 
 ## Testing
 

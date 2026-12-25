@@ -1,6 +1,7 @@
 """Secure cache manager with integrity validation."""
 import hashlib
 import json
+import math
 import os
 import time
 from datetime import datetime, timezone
@@ -38,8 +39,8 @@ class CacheManager:
         if '..' in key or '/' in key or '\\' in key:
             raise ValueError(f"Invalid cache key: {key}. Path traversal not allowed.")
 
-    def write(self, key: str, data: Any, ttl: int = 86400) -> None:
-        """Write data to cache with TTL and fingerprint."""
+    def write(self, key: str, data: Any, ttl: int = 86400, context: Any = None) -> None:
+        """Write data to cache with TTL, fingerprint, and the context it was built from."""
         self._validate_key(key)
 
         cache_entry = {
@@ -48,6 +49,9 @@ class CacheManager:
             "expires_at": time.time() + ttl,
             "data": data
         }
+
+        if context is not None:
+            cache_entry["context"] = context
 
         # Calculate fingerprint
         data_str = json.dumps(data, sort_keys=True)
@@ -62,8 +66,15 @@ class CacheManager:
         # Set file permissions to 0600 (owner read/write only)
         os.chmod(cache_file, 0o600)
 
-    def read(self, key: str) -> Optional[Any]:
-        """Read data from cache with validation."""
+    def read(self, key: str, context: Any = None, min_remaining: float = 0,
+             max_remaining: Optional[float] = None) -> Optional[Any]:
+        """Read data from cache with validation.
+
+        If context is given, an entry written with another context is a miss.
+        So is an entry that doesn't have more than min_remaining seconds left,
+        or has more than max_remaining, which means the clock was set back.
+        All of these keep the entry, so readers that don't pass them still get it.
+        """
         self._validate_key(key)
 
         cache_file = self.cache_dir / f"{key}.json"
@@ -75,8 +86,12 @@ class CacheManager:
             with open(cache_file, 'r') as f:
                 cache_entry = json.load(f)
 
-            # Check expiration
-            if cache_entry["expires_at"] <= time.time():
+            # Check expiration. JSON allows NaN and Infinity, which would never expire.
+            expires_at = cache_entry["expires_at"]
+            if not math.isfinite(expires_at):
+                raise ValueError("expires_at is not finite")
+            remaining = expires_at - time.time()
+            if remaining <= 0:
                 # Expired - delete and return None
                 cache_file.unlink(missing_ok=True)
                 return None
@@ -91,9 +106,18 @@ class CacheManager:
                 cache_file.unlink(missing_ok=True)
                 return None
 
+            if context is not None and cache_entry.get("context") != context:
+                return None
+
+            if remaining <= min_remaining:
+                return None
+
+            if max_remaining is not None and remaining > max_remaining:
+                return None
+
             return data
 
-        except (json.JSONDecodeError, KeyError, FileNotFoundError, OSError):
+        except (ValueError, TypeError, KeyError, OverflowError, OSError):
             # Corrupted cache - delete and return None
             cache_file.unlink(missing_ok=True)
             return None

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import shlex
 import shutil
 import subprocess
@@ -235,6 +236,343 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(result.returncode, expected_status, result.stderr)
                 self.assertIn("PyYAML", result.stdout + result.stderr)
                 self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+    def install_cortex(self):
+        """Create a home, a CLI file and one bundled skill for session() to use."""
+        self.home, self.share, self.cache = (self.root / name for name in ("home", "share", "cache"))
+        self.cli = self.root / "cortex"
+        self.write(self.cli, "v1")
+        self.add_skill(self.share / "1" / "bundled_skills" / "demo")
+        os.environ.update(HOME=str(self.home), USERPROFILE=str(self.home))
+        for name in ("CORTEX_PLUGIN_BACKEND", "SNOWFLAKE_HOME"):
+            os.environ.pop(name, None)
+        platform.system()  # On Windows the first call may run `ver`. Don't count it.
+
+    def add_skill(self, folder):
+        folder.mkdir(parents=True)
+        self.write(folder / "SKILL.md",
+                   "---\nname: demo\ndescription: demo skill\n---\nUse when: stale tables\n\n")
+        return folder
+
+    def session(self, which="cortex", project="one", status=0, on_launch=lambda: None):
+        """Run the hook; return its stdout and the number of CLI launches."""
+        import discover_cortex
+        output = io.StringIO()
+
+        def launch(*args, **kwargs):
+            on_launch()
+            return subprocess.CompletedProcess([], status, f" - demo: {self.root / 'demo'}\n", "")
+
+        with patch.object(discover_cortex.shutil, "which", return_value=which and str(self.root / which)), \
+             patch.object(discover_cortex.subprocess, "run", side_effect=launch) as run, \
+             patch.object(discover_cortex, "get_cortex_share_dir", return_value=self.share), \
+             patch.object(discover_cortex.os, "getcwd", return_value=str(self.root / project)), \
+             patch.object(sys, "argv", ["discover_cortex.py", "--cache-dir", str(self.cache)]), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(discover_cortex.main(), 0)
+        return output.getvalue(), run.call_count
+
+    def assert_rediscovers_once(self):
+        self.assertEqual(self.session()[1], 2, "the change must trigger discovery")
+        self.assertEqual(self.session()[1], 0, "nothing changed since")
+
+    def rewrite(self, path, old="", new="", when=1_000_000_000):
+        """Write a file again, with a chosen modification time and maybe an edit."""
+        self.write(path, path.read_text(encoding="utf-8").replace(old, new))
+        os.utime(path, (when, when))
+
+    def test_session_start_reuses_discovery_until_its_inputs_change(self):
+        """Regression for issue #68: the hook wrote its cache but never read it."""
+        import route_request
+        from security.cache_manager import CacheManager
+        start, day = 1_000_000, 86400
+        clock_patch = patch("security.cache_manager.time.time", return_value=start)
+        clock = clock_patch.start()
+        self.addCleanup(clock_patch.stop)
+        self.install_cortex()
+        cli, share, cache, session = self.cli, self.share, self.cache, self.session
+        cache_file = cache / "cortex-capabilities.json"
+
+        cold, launches = session()
+        self.assertEqual(launches, 2)
+        self.assertIn("1 skills: demo", json.loads(cold)["hookSpecificOutput"]["additionalContext"])
+        entry = cache_file.read_bytes()
+
+        self.assertEqual(session(), (cold, 0))
+        self.assertEqual(cache_file.read_bytes(), entry, "a hit must not extend the TTL")
+        self.assertEqual(session(which=None), ("", 0), "a removed CLI must not look available")
+
+        # An invalid policy still stops the hook when the cache is warm.
+        self.write(self.policy, "security: {}")
+        with patch.object(config_manager, "HAS_YAML", False), \
+             self.assertRaises(config_manager.ConfigValidationError):
+            session()
+        self.policy.unlink()
+
+        # Sessions reuse discovery for 24 hours. Routing can read it for 48, so a
+        # session that starts late in the window keeps its skills.
+        def route():
+            skills = CacheManager(cache).read("cortex-capabilities") or {}
+            return route_request.decide_route("show me my stale tables", skills)[0]
+
+        clock.return_value = start + day - 60
+        self.assertEqual(session(), (cold, 0))
+        clock.return_value = start + day
+        self.assertEqual(route(), "cortex")
+        self.assertEqual(session(status=1), ("", 1), "a 24-hour-old entry must be refreshed")
+        self.assertEqual(cache_file.read_bytes(), entry, "a failed refresh must keep the entry")
+        for age in (day + 60, 2 * day - 1):
+            clock.return_value = start + age
+            self.assertEqual(route(), "cortex")
+        clock.return_value = start + 2 * day
+        self.assertEqual(route(), "claude")
+        self.assertFalse(cache_file.exists())
+        self.assertEqual(session(), (cold, 2))
+        self.assertEqual(session(project="two/../one"), (cold, 0), "same directory, other spelling")
+
+        def upgrade_cli():
+            self.write(cli, "version 2")
+
+        def add_version():
+            (share / "2").mkdir()
+
+        def expire():
+            stale = json.loads(cache_file.read_text(encoding="utf-8"))
+            self.write(cache_file, json.dumps({**stale, "expires_at": 0}))
+
+        def roll_back_clock():  # Time left now exceeds what a new entry gets.
+            clock.return_value -= 1
+
+        def drop_context():  # Entry written by 3.7.2 or earlier.
+            old = json.loads(cache_file.read_text(encoding="utf-8"))
+            old.pop("context")
+            self.write(cache_file, json.dumps(old))
+
+        def drop_skill_folders():  # Entry that records no skill folders.
+            old = json.loads(cache_file.read_text(encoding="utf-8"))
+            old["context"].pop("external", None)
+            self.write(cache_file, json.dumps(old))
+
+        def garble_skill_folders():
+            old = json.loads(cache_file.read_text(encoding="utf-8"))
+            old["context"]["external"] = [1]
+            self.write(cache_file, json.dumps(old))
+
+        def corrupt():
+            self.write(cache_file, "[]")
+
+        def store_list():
+            context = json.loads(cache_file.read_text(encoding="utf-8"))["context"]
+            CacheManager(cache).write("cortex-capabilities", ["demo"], ttl=2 * day, context=context)
+
+        for change in (upgrade_cli, add_version, expire, roll_back_clock, drop_context,
+                       drop_skill_folders, garble_skill_folders, corrupt, store_list):
+            with self.subTest(change=change.__name__):
+                change()
+                self.assertEqual(session(), (cold, 2))
+                self.assertEqual(session(), (cold, 0))
+        self.assertEqual(session(project="two"), (cold, 2))
+
+        # If rediscovery fails, routing keeps the last known skills, as before.
+        self.assertEqual(session(project="three", status=1), ("", 1))
+        self.assertIn("demo", CacheManager(cache).read("cortex-capabilities"))
+
+    def test_session_start_notices_skills_changed_in_default_folders(self):
+        self.install_cortex()
+        cortex_home, project = self.home / ".snowflake" / "cortex", self.root / "one"
+        folders = [
+            cortex_home, self.home / ".claude" / "skills", cortex_home / "stage_cache",
+            cortex_home / "skills", cortex_home / "remote_cache", cortex_home / "plugins",
+            *(project / name / "skills" for name in (".cortex", ".claude", ".agents", ".snowflake/cortex")),
+            cortex_home / "stage_cache" / "stage", cortex_home / "remote_cache" / "repository",
+        ]
+        self.session()
+        for folder in folders:
+            with self.subTest(folder=folder.relative_to(self.root).as_posix()):
+                self.assertEqual(self.session()[1], 0)
+                self.add_skill(folder / "first")  # Also creates the folder.
+                self.assert_rediscovers_once()
+                second = self.add_skill(folder / "second")
+                self.assert_rediscovers_once()
+                self.rewrite(second / "SKILL.md")
+                self.assertEqual(self.session()[1], 0, "the same content must not end reuse")
+                self.rewrite(second / "SKILL.md", "stale", "fresh")  # Same size and time.
+                self.assert_rediscovers_once()
+                shutil.rmtree(second)
+                self.assert_rediscovers_once()
+
+        os.environ["SNOWFLAKE_HOME"] = str(self.root / "elsewhere")
+        self.session()
+        self.add_skill(self.root / "elsewhere" / "cortex" / "skills" / "first")
+        self.assert_rediscovers_once()
+
+    def test_session_start_notices_bundled_skill_edits(self):
+        from security.cache_manager import CacheManager
+        self.install_cortex()
+        bundled = self.share / "1" / "bundled_skills"
+
+        def triggers():
+            return CacheManager(self.cache).read("cortex-capabilities")["demo"]["triggers"]
+
+        self.session()
+        self.assertEqual(triggers(), ["stale tables"])
+        self.rewrite(bundled / "demo" / "SKILL.md")
+        self.assertEqual(self.session()[1], 0, "the same content must not end reuse")
+        self.rewrite(bundled / "demo" / "SKILL.md", "stale", "fresh")  # Same size and time.
+        self.assert_rediscovers_once()
+        self.assertEqual(triggers(), ["fresh tables"])
+        self.add_skill(bundled / "added")
+        self.assert_rediscovers_once()
+
+        # A bundled edit during CLI execution forces another discovery next session.
+        (self.cache / "cortex-capabilities.json").unlink()
+        self.session(on_launch=lambda: self.rewrite(bundled / "demo" / "SKILL.md", "fresh", "stale"))
+        self.assert_rediscovers_once()
+
+    def test_session_start_reads_skill_folders_within_limits(self):
+        self.install_cortex()
+        cortex_home = self.home / ".snowflake" / "cortex"
+        too_deep = [self.add_skill(cortex_home / folder / "nested") / "SKILL.md"
+                    for folder in ("stage_cache/stage/group", "skills/group", "plugins/group")]
+        large = self.add_skill(cortex_home / "skills" / "large") / "SKILL.md"
+        self.write(large, "x" * 1024 * 1024 + "end")
+        self.session()
+        for path in too_deep:
+            self.rewrite(path, "stale", "fresh")
+        self.rewrite(large, "end", "END")
+        self.assertEqual(self.session()[1], 0)
+        self.rewrite(large, "END", "longer")
+        self.assert_rediscovers_once()
+
+    def test_session_start_checks_a_limited_number_of_entries(self):
+        import discover_cortex
+        self.install_cortex()
+        cortex_home, listdir = self.home / ".snowflake" / "cortex", os.listdir
+        flat = [self.add_skill(cortex_home / "skills" / name) for name in "abcd"]
+        # The stage folder and "a" are entries too, so "three" is the last one checked.
+        self.add_skill(cortex_home / "stage_cache" / "a")
+        staged = [self.add_skill(cortex_home / "stage_cache" / "stage" / name) for name in ("one", "three")]
+        with patch.object(discover_cortex, "MAX_FOLDER_ENTRIES", 4, create=True):
+            self.session()
+            for folders, extra in ((flat, "e"), (staged, "two")):
+                with self.subTest(folder=folders[0].parent.name):
+                    folders.append(self.add_skill(folders[0].parent / extra))
+                    self.assert_rediscovers_once()  # Now over the limit.
+                    self.rewrite(folders[-1] / "SKILL.md", "stale", "fresh")
+                    self.assertEqual(self.session()[1], 0, "past the limit")
+                    with patch.object(os, "listdir", side_effect=lambda path: sorted(listdir(path), reverse=True)):
+                        self.assertEqual(self.session()[1], 0, "the listing order must not matter")
+                    self.rewrite(folders[-2] / "SKILL.md", "stale", "fresh")
+                    self.assert_rediscovers_once()
+
+    def test_session_start_does_not_follow_links_out_of_a_cache(self):
+        self.install_cortex()
+        cache = self.home / ".snowflake" / "cortex" / "stage_cache"
+        self.add_skill(cache / "stage" / "first")
+        outside = self.add_skill(self.root / "outside" / "Documents") / "SKILL.md"
+        (cache / "partial").mkdir()
+        try:
+            (cache / "group").symlink_to(outside.parent.parent, target_is_directory=True)
+            (cache / "stage" / "skill").symlink_to(outside.parent, target_is_directory=True)
+            (cache / "partial" / "SKILL.md").symlink_to(outside)
+        except OSError:
+            self.skipTest("Creating links needs extra rights on Windows")
+
+        with patch.object(os, "listdir", side_effect=os.listdir) as listed, \
+             patch("builtins.open", side_effect=open) as opened:
+            self.session()
+        used = [os.path.realpath(call.args[0]) for call in listed.call_args_list + opened.call_args_list]
+        self.assertIn(os.path.realpath(cache / "stage"), used)
+        self.assertEqual([path for path in used if path.startswith(os.path.realpath(self.root / "outside"))], [])
+        self.assertNotIn("Documents", (self.cache / "cortex-capabilities.json").read_text(encoding="utf-8"))
+        self.rewrite(outside, "stale", "fresh")
+        self.assertEqual(self.session()[1], 0)
+        self.add_skill(cache / "stage" / "second")
+        self.assert_rediscovers_once()
+
+        # Linking a skill into an ordinary skill folder is a normal way to install it.
+        user_skills = self.home / ".claude" / "skills"
+        user_skills.mkdir(parents=True)
+        (user_skills / "linked").symlink_to(outside.parent, target_is_directory=True)
+        self.assert_rediscovers_once()
+        self.rewrite(outside, "fresh", "stale")
+        self.assert_rediscovers_once()
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
+    def test_session_start_does_not_open_named_pipes(self):
+        self.install_cortex()
+        self.write(self.cli, "#!/bin/sh\necho ' - demo: /demo'\n")
+        self.cli.chmod(0o755)
+        self.add_skill(self.home / ".local" / "share" / "cortex" / "1" / "bundled_skills" / "demo")
+        for name in (".claude/skills/pipe/SKILL.md", ".snowflake/cortex/skills.json"):
+            pipe = self.home / name
+            pipe.parent.mkdir(parents=True)
+            os.mkfifo(pipe)
+        # Nothing writes to the pipes, so opening one blocks until the time limit fails the test.
+        result = subprocess.run(
+            [sys.executable, str(ROUTER / "discover_cortex.py"), "--cache-dir", str(self.cache)],
+            env={**os.environ, "PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}"},
+            cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+        )
+        self.assertIn("1 skills: demo", result.stdout, result.stderr)
+
+    def test_session_start_survives_failure_to_read_skill_folders(self):
+        self.install_cortex()
+
+        def delete_project():
+            os.getcwd.side_effect = FileNotFoundError("deleted")  # session() patches getcwd.
+
+        self.assertEqual(self.session(status=1, on_launch=delete_project), ("", 1))
+        output, launches = self.session(on_launch=delete_project)
+        self.assertEqual(launches, 2)
+        self.assertIn("1 skills: demo", output)
+        self.assert_rediscovers_once()
+
+    def test_session_start_ignores_cli_state_but_notices_registered_skills(self):
+        self.install_cortex()
+        cortex_home = self.home / ".snowflake" / "cortex"
+        (cortex_home / "conversations").mkdir(parents=True)
+        registry = cortex_home / "skills.json"
+        self.write(registry, "{}")
+        staged = self.add_skill(cortex_home / "stage_cache" / "staged") / "SKILL.md"
+        self.session()
+
+        # A routed prompt runs the CLI, which writes here. That must not end reuse.
+        self.write(cortex_home / "conversations" / "new.json", "{}")
+        self.write(cortex_home / "history", "show tables")
+        for path in (registry, staged):
+            self.rewrite(path)
+        self.assertEqual(self.session()[1], 0)
+
+        self.write(registry, '{"local": ["/team/skills"]}')
+        self.assert_rediscovers_once()
+        registry.unlink()
+        self.assert_rediscovers_once()
+
+        # Files the CLI writes while discovery runs must not cost the next session another run.
+        runs = []
+
+        def write_state():
+            runs.append(None)
+            self.write(registry, json.dumps({"runs": len(runs)}))
+            self.add_skill(cortex_home / "stage_cache" / f"run{len(runs)}")
+
+        (self.cache / "cortex-capabilities.json").unlink()
+        self.assertEqual(self.session(on_launch=write_state)[1], 2)
+        self.assertEqual(self.session(on_launch=write_state)[1], 0)
+
+    def test_invalid_cache_envelope_is_a_deleted_miss(self):
+        from security.cache_manager import CacheManager
+        manager = CacheManager(self.root)
+        manager.write("entry", {"demo": {}})
+        entry = json.loads((self.root / "entry.json").read_text(encoding="utf-8"))
+        # json reads NaN and Infinity as floats, and neither would ever expire.
+        stamps = ("soon", None, float("nan"), float("inf"), 10 ** 400)
+        for bad in ([], None, *({**entry, "expires_at": stamp} for stamp in stamps)):
+            with self.subTest(bad=str(bad)[:60]):
+                self.write(self.root / "entry.json", json.dumps(bad))
+                self.assertIsNone(manager.read("entry"))
+                self.assertFalse((self.root / "entry.json").exists())
 
     def test_unrelated_prompts_do_not_load_policy(self):
         import prompt_filter
