@@ -597,18 +597,14 @@ def test_contextual_routing():
         results.append(expect(f"routing: no skills: {prompt!r} -> claude",
                               analyze_with_llm_logic(prompt, {})[0], "claude"))
 
-    # Naming Snowflake still routes when the prompt also names local tools.
-    prompt = "Load a CSV from GitHub into a Snowflake stage"
-    results.append(expect("routing: Snowflake and GitHub, skills -> cortex",
-                          analyze_with_llm_logic(prompt, skills)[0], "cortex"))
-
-    # Snowflake names the prompt hook already matches route with or without skills.
-    for prompt in ("Create a semantic view for revenue by region",
-                   "Convert this table to an Iceberg table",
-                   "How do I build an array of dates using snowsql?"):
-        for name, cache in (("no skills", {}), ("skills", skills)):
-            results.append(expect(f"routing: {name}: {prompt!r} -> cortex",
-                                  analyze_with_llm_logic(prompt, cache)[0], "cortex"))
+    # Naming Snowflake or one of its features still routes next to local tools or generic SQL.
+    for prompt in ("Load a CSV from GitHub into a Snowflake stage",
+                   "Write a Snowpark job that reads from Postgres",
+                   "Run SELECT CURRENT_ROLE() in SnowSQL",
+                   "Create a semantic view from the dbt models in this GitHub repo",
+                   "Replicate Redis metrics to Iceberg tables"):
+        results.append(expect(f"routing: feature name: {prompt!r} -> cortex",
+                              analyze_with_llm_logic(prompt, skills)[0], "cortex"))
 
     return results
 

@@ -27,7 +27,6 @@ SNOWFLAKE_INDICATORS_STRONG = [
     "snowflake database", "snowflake schema", "snowflake table",
     "data governance", "data quality", "trust my data",
     "ml function", "classification", "forecasting",
-    "semantic view", "iceberg table", "snowsql",
 ]
 
 # Contextual indicators — only count when a strong indicator is also present.
@@ -96,10 +95,11 @@ def analyze_with_llm_logic(prompt, capabilities):
         if indicator in prompt_lower:
             claude_score += 2
 
-    # Check against Cortex skill triggers. If the prompt names Snowflake or Cortex, one
-    # trigger word is enough. Otherwise it must contain a whole phrase of two or more
-    # words: triggers are full of words like "a", "in" and "task".
-    names_snowflake = "snowflake" in prompt_lower or "cortex" in prompt_lower
+    # Check against Cortex skill triggers. If the prompt names Snowflake or one of its
+    # features, one trigger word is enough. Otherwise it must contain a whole phrase of two
+    # or more words: triggers are full of words like "a", "in" and "task".
+    names_snowflake = any(name in prompt_lower for name in (
+        "snowflake", "cortex", "snowpark", "snowsql", "semantic view", "iceberg table"))
     for skill_name, skill_info in capabilities.items():
         for trigger in skill_info.get("triggers", []):
             trigger_lower = trigger.lower()
