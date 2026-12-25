@@ -76,6 +76,15 @@ def analyze_with_llm_logic(prompt, capabilities):
     """
     prompt_lower = prompt.lower()
 
+    # The prompt hook accepts any whitespace inside a phrase such as "data quality". Without
+    # single-word trigger matches to carry a wrapped prompt, the Snowflake checks below must
+    # accept it too. Checks that count against Snowflake still read the prompt as typed.
+    one_line = " ".join(prompt_lower.split())
+    names_snowflake = any(name in one_line for name in (
+        "snowflake", "cortex", "snowpark", "snowsql", "semantic view", "iceberg table"))
+    if capabilities and not names_snowflake:
+        prompt_lower = one_line
+
     # Score based on strong indicators
     snowflake_score = 0
     claude_score = 0
@@ -92,16 +101,12 @@ def analyze_with_llm_logic(prompt, capabilities):
 
     # Check for non-Snowflake indicators
     for indicator in CLAUDE_CODE_INDICATORS:
-        if indicator in prompt_lower:
+        if indicator in prompt.lower():
             claude_score += 2
 
     # Check against Cortex skill triggers. If the prompt names Snowflake or one of its
     # features, one trigger word is enough. Otherwise it must contain a whole phrase of two
     # or more words: triggers are full of words like "a", "in" and "task".
-    # The prompt hook accepts any whitespace inside a name, so collapse it here too.
-    one_line = " ".join(prompt_lower.split())
-    names_snowflake = any(name in one_line for name in (
-        "snowflake", "cortex", "snowpark", "snowsql", "semantic view", "iceberg table"))
     for skill_name, skill_info in capabilities.items():
         for trigger in skill_info.get("triggers", []):
             trigger_lower = trigger.lower()
@@ -109,7 +114,7 @@ def analyze_with_llm_logic(prompt, capabilities):
             if names_snowflake:
                 matched = trigger_lower in prompt_lower or any(word in prompt_lower for word in words)
             else:
-                phrase = r"\s+".join(re.escape(word) for word in words)
+                phrase = re.escape(" ".join(words))
                 matched = len(words) > 1 and re.search(rf"(?<!\w){phrase}(?!\w)", prompt_lower)
             if matched:
                 snowflake_score += 2
@@ -121,7 +126,7 @@ def analyze_with_llm_logic(prompt, capabilities):
         # Could be any database, but check for Snowflake context
         if any(ind in prompt_lower for ind in ["snowflake", "warehouse", "cortex"]):
             snowflake_score += 3
-        else:
+        elif any(kw in prompt.lower() for kw in sql_keywords):
             # Generic SQL, likely not Snowflake
             claude_score += 1
 

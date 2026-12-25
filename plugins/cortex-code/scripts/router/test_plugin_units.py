@@ -609,6 +609,17 @@ def test_contextual_routing():
         results.append(expect(f"routing: feature name: {prompt!r} -> cortex",
                               analyze_with_llm_logic(prompt, skills)[0], "cortex"))
 
+    # The hook accepts phrases wrapped across lines or typed with extra spaces. Wrapping a
+    # Snowflake, local-tool or SQL phrase must not stop a prompt from routing.
+    for prompt in ("Show me the data\ngovernance policies for sensitive columns",
+                   "Check data  quality for my orders table",
+                   "Set up data\nquality checks for the postgres replica table",
+                   "Create\ntable orders in the reporting warehouse and commit it",
+                   "Create\ntable for the data governance policies",
+                   "Resize the warehouse and open a pull\nrequest"):
+        results.append(expect(f"routing: wrapped: {prompt!r} -> cortex",
+                              analyze_with_llm_logic(prompt, skills)[0], "cortex"))
+
     return results
 
 
