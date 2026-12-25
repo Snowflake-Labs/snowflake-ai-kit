@@ -11,6 +11,7 @@ Run: DEVIN_E2E=1 python3 tests/test_devin_e2e.py -v   (or tests/run-tests.sh --d
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,12 @@ def audit_entries_after(offset):
         return [json.loads(line) for line in f if line.strip()]
 
 
+def info_version(info):
+    # Older Devin CLIs print "version: X", newer ones "Version      X".
+    match = re.search(r"^\s*version(?::\s*|\s{2,})(\S+)\s*$", info, re.I | re.M)
+    return match.group(1) if match else None
+
+
 def audit_size():
     return AUDIT_LOG.stat().st_size if AUDIT_LOG.exists() else 0
 
@@ -59,6 +66,15 @@ def skip_reason():
     if found:
         return f"Snowflake MCP server '{found[0]}' is active for Devin in {found[1]}; disable it first"
     return None
+
+
+class InfoVersionTests(unittest.TestCase):
+    """`devin plugins info` changed how it prints the version; accept both forms."""
+
+    def test_reads_old_and_new_formats(self):
+        self.assertEqual(info_version("Plugin: x\n  version: 3.7.3\n"), "3.7.3")
+        self.assertEqual(info_version("x\n\n  Description  d\n  Version      3.7.3\n"), "3.7.3")
+        self.assertIsNone(info_version("x\n  Description  version 9 notes\n"))
 
 
 @unittest.skipIf(skip_reason(), skip_reason() or "")
@@ -85,7 +101,7 @@ class DevinCliRoutesToCortexCode(unittest.TestCase):
         # Devin should load .devin-plugin/plugin.json, not fall back to .claude-plugin.
         manifest = json.loads((PLUGIN_DIR / ".devin-plugin" / "plugin.json").read_text(encoding="utf-8"))
         info = devin("plugins", "info", PLUGIN_NAME, cwd=self.project).stdout
-        self.assertIn(f"version: {manifest['version']}", info)
+        self.assertEqual(info_version(info), manifest["version"], info)
         self.assertIn(manifest["description"][:60], " ".join(info.split()))
         for skill in ("cortex-run", "cortex-setup", "cortex-router"):
             self.assertIn(f"/{PLUGIN_NAME}:{skill}", info)

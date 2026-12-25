@@ -324,6 +324,53 @@ class InstallPs1Tests(InstallerHarness, unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("deps", calls)
 
+    def download_and_run(self, script, *args):
+        """Start without cortex. Invoke-WebRequest saves `script` as Cortex Code's installer.
+
+        A function named Invoke-WebRequest takes precedence over the cmdlet, so install.ps1
+        runs unchanged against the stand-in download.
+        """
+        (self.bin / "cortex").rename(self.tmp / "cortex.stub")
+        (self.tmp / "download.ps1").write_text(script)
+        (self.tmp / "run.ps1").write_text(
+            "function Invoke-WebRequest { param($Uri, $OutFile, [switch]$UseBasicParsing)\n"
+            '  Copy-Item (Join-Path $env:HOME "download.ps1") $OutFile }\n'
+            f"& '{REPO_ROOT / 'install.ps1'}' @args\n"
+            "exit $LASTEXITCODE\n")
+        self.extra_env = {"LOCALAPPDATA": str(self.tmp / "AppData" / "Local"),
+                          "TEMP": str(self.tmp), "TMP": str(self.tmp)}
+        self.command = lambda *a: [PWSH, "-NoProfile", "-NonInteractive", "-File",
+                                   str(self.tmp / "run.ps1"), *a]
+        return self.run_installer(*args)
+
+    # Cortex Code's install.ps1 puts a shim in %LOCALAPPDATA%\cortex\bin. Only a "Y" to its
+    # PATH question adds that folder to the current session's PATH. On success it doesn't
+    # call exit, so $LASTEXITCODE is whatever its last native command (tar) left.
+    PUT_CORTEX_SHIM = (
+        '$bin = Join-Path $env:LOCALAPPDATA "cortex\\bin"\n'
+        "New-Item -ItemType Directory -Force $bin | Out-Null\n"
+        '$shim = Join-Path $bin "cortex"\n'
+        'Copy-Item (Join-Path $env:HOME "cortex.stub") $shim\n'
+        "chmod +x $shim\n")
+
+    def test_fresh_cortex_outside_path_installs_aim(self):
+        # The user answered "n" to the PATH question, and tar warned about symlinks.
+        rc, out, calls = self.download_and_run(self.PUT_CORTEX_SHIM + "& /bin/sh -c 'exit 1'\n", self.FLAG)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Cortex Code CLI installed", out)
+        self.assertNotIn("Could not install Cortex Code CLI", out)
+        self.assertEqual(self.aim_installs(calls), [f"plugin install {AIM_SOURCE}"], out)
+        self.assertIn("Snowflake AIM plugin installed", out)
+        self.assertIn("Open a new terminal", out)
+        self.assertNotIn("is not recognized", out)
+
+    def test_cortex_that_was_not_installed_is_not_reported_as_installed(self):
+        rc, out, calls = self.download_and_run("& /bin/sh -c 'exit 0'\n", self.FLAG)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("Could not install Cortex Code CLI", out)
+        self.assertNotIn("Cortex Code CLI installed", out)
+        self.assertEqual(calls, [], out)
+
 
 NODE = shutil.which("node")
 
