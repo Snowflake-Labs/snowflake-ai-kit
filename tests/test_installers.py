@@ -254,6 +254,88 @@ class InstallPs1Tests(InstallerHarness, unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("deps", calls)
 
+    # Steps of Cortex Code's own install script. After installing, it normally leaves tar's exit
+    # code, which is an error when tar can't create a symlink. A missing archive stands in for that.
+    TAR_OK = "& tar --version | Out-Null\n"
+    TAR_FAILS = "& tar -xf no-such-package.tar.gz 2>&1 | Out-Null\n"
+    PUT_CORTEX_ON_PATH = 'Copy-Item "$HOME/cortex.stub" "$HOME/bin/cortex"\n'
+    PUT_CORTEX_IN_LOCALAPPDATA = (
+        'New-Item -ItemType Directory "$env:LOCALAPPDATA/cortex/bin" | Out-Null\n'
+        'Copy-Item "$HOME/cortex.stub" "$env:LOCALAPPDATA/cortex/bin/cortex.cmd"\n'
+    )
+
+    def stub_download(self, script=None, cli=CORTEX_STUB):
+        """Start without cortex. Invoke-WebRequest saves Cortex Code's install script, or fails."""
+        (self.bin / "cortex").rename(self.tmp / "cortex.stub")
+        (self.tmp / "cortex.stub").write_text(cli)
+        self.stub_web_request(script)
+
+    def stub_web_request(self, script=None):
+        (self.tmp / "download.ps1").write_text((script or "") + 'Write-Host "Installation complete!"\n')
+        self.extra_env = {"TEMP": str(self.tmp), "LOCALAPPDATA": str(self.tmp / "AppData" / "Local")}
+        body = 'Copy-Item "$HOME/download.ps1" $OutFile' if script else 'throw "download failed"'
+        stub = f"function Invoke-WebRequest {{ param($Uri, $OutFile, [switch]$UseBasicParsing) {body} }}"
+        self.command = lambda *args: [
+            PWSH, "-NoProfile", "-NonInteractive", "-Command",
+            f"{stub}; & '{REPO_ROOT / 'install.ps1'}' {' '.join(args)}"]
+
+    def test_fresh_cortex_counts_as_installed_whatever_exit_code_its_script_leaves(self):
+        for case, tar in (("tar works", self.TAR_OK), ("tar exits nonzero", self.TAR_FAILS)):
+            with self.subTest(case):
+                self.tearDown()
+                self.setUp()
+                self.stub_download(self.PUT_CORTEX_ON_PATH + tar)
+                rc, out, _ = self.run_installer()
+                self.assertEqual(rc, 0, out)
+                self.assertIn("Installation complete!", out)
+                self.assertIn("Cortex Code CLI installed", out)
+                self.assertNotIn("Open a new terminal", out)
+                self.assertIn("All done!", out)
+
+    def test_cortex_that_is_missing_or_cannot_start_is_not_reported_as_installed(self):
+        for case, setup in (
+            ("download fails", {}),
+            ("script stops early", {"script": "exit 1\n"}),
+            ("script installs nothing", {"script": self.TAR_OK}),
+            ("exits with an error", {"script": self.PUT_CORTEX_ON_PATH + self.TAR_OK, "cli": "#!/bin/sh\nexit 1\n"}),
+            # PowerShell throws here, and the exit code is still tar's 0.
+            ("cannot start", {"script": self.PUT_CORTEX_ON_PATH + self.TAR_OK, "cli": "#!/no/such/shell\n"}),
+        ):
+            with self.subTest(case):
+                self.tearDown()
+                self.setUp()
+                self.stub_download(**setup)
+                rc, out, _ = self.run_installer()
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("Could not install Cortex Code CLI", out)
+                self.assertNotIn("Cortex Code CLI installed", out)
+                self.assertNotIn("All done!", out)
+
+    def test_fresh_cortex_outside_path_installs_aim(self):
+        for case, answer in (
+            ("PATH question declined", ""),
+            # Read-Host throws without a terminal to ask on.
+            ("PATH question fails", 'Read-Host "Add to PATH?"\n'),
+        ):
+            with self.subTest(case):
+                self.tearDown()
+                self.setUp()
+                self.stub_download(self.TAR_OK + self.PUT_CORTEX_IN_LOCALAPPDATA + answer)
+                rc, out, calls = self.run_installer(self.FLAG)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("Open a new terminal", out)
+                self.assertEqual(self.aim_installs(calls), [f"plugin install {AIM_SOURCE}"], out)
+                self.assertIn("Snowflake AIM plugin installed", out)
+                self.assertIn("All done!", out)
+
+    def test_cortex_already_on_path_is_not_downloaded_or_started(self):
+        self.stub_web_request(self.TAR_FAILS)
+        rc, out, calls = self.run_installer()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Cortex Code CLI (cortex) already installed", out)
+        self.assertNotIn("Installation complete!", out)
+        self.assertEqual(calls, [], out)
+
 
 NODE = shutil.which("node")
 
