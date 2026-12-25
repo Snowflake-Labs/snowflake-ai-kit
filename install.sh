@@ -82,8 +82,28 @@ install_cortex_code_cli() {
   fi
 
   msg "Installing Cortex Code CLI..."
-  if curl -LsS https://ai.snowflake.com/static/cc-scripts/install.sh | sh; then
+  local rc=0
+  curl -LsS https://ai.snowflake.com/static/cc-scripts/install.sh | sh || rc=$?
+  # Above 128 means a signal, such as Ctrl-C. macOS bash 3.2 would carry on.
+  if [[ $rc -gt 128 ]]; then
+    warn "Cortex Code CLI install was interrupted."
+    exit "$rc"
+  fi
+  # Other exit statuses aren't reliable: the pipe hides a failed download, and the script can fail
+  # at its PATH question after installing. Check that cortex runs instead. A function finds it
+  # for the rest of this script without changing PATH, which other CLIs are detected on.
+  local on_path=true
+  if ! check_cmd cortex && [[ -x "$HOME/.local/bin/cortex" ]]; then
+    on_path=false
+    cortex() { "$HOME/.local/bin/cortex" "$@"; }
+  fi
+  msg "Checking that Cortex Code CLI starts..."
+  if cortex --version </dev/null &>/dev/null; then
     ok "Cortex Code CLI installed"
+    if ! $on_path; then
+      warn "cortex is in ~/.local/bin, which is not on this terminal's PATH. Open a new terminal."
+      msg "  If it still isn't found, add this to your shell profile: export PATH=\"\$HOME/.local/bin:\$PATH\""
+    fi
     return 0
   fi
   die "Could not install Cortex Code CLI. See $TROUBLESHOOT"
