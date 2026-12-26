@@ -547,6 +547,16 @@ def test_audit_hash_chain():
 
 # ── Route request: contextual keywords (H5) ──────────────────────
 
+# Invented skills with the shapes found in real trigger lists: one common word, words such as
+# "a", "in" and "to" inside phrases, object words, and one phrase in capitals.
+SAMPLE_SKILLS = {
+    "load-files": {"triggers": ["LOAD STAGED FILES", "load a file in a stage", "nightly load"]},
+    "partner-access": {"triggers": ["give a partner access to tables", "database for partners", "schema"]},
+    "role-review": {"triggers": ["role", "unused roles", "review a role"]},
+    "schedule-work": {"triggers": ["task", "tasks", "add a task to run nightly"]},
+}
+
+
 def test_contextual_routing():
     """Verify broad keywords only route to Cortex with Snowflake context."""
     sys.path.insert(0, str(Path(__file__).parent))
@@ -620,6 +630,102 @@ def test_contextual_routing():
         results.append(expect(f"routing: wrapped: {prompt!r} -> cortex",
                               analyze_with_llm_logic(prompt, skills)[0], "cortex"))
 
+    return results
+
+
+def test_object_command_routing():
+    """Short Snowflake object commands keep routing with a skill cache; local work stays local."""
+    from route_request import analyze_with_llm_logic
+
+    # (form, prompts that route, similar local work that stays)
+    forms = (
+        ("warehouse", ("Resize the warehouse to medium", "Suspend warehouse COMPUTE_WH"), ()),
+        ("object", ("Show my databases", "Show my roles", "Show roles", "SHOW EXTERNAL TABLES IN ACCOUNT"),
+         ("show the roles in our React app", "Show me the tables on the settings page")),
+        ("name", ("Show tables in ANALYTICS.PUBLIC", "show tables\nin analytics.public;",
+                  "show tables in sales_db", 'Show tables in "ANALYTICS"."PUBLIC"'),
+         ("list the tables in this markdown file", "Show me the tables in models.py", "show tables in markdown",
+          "Show the tables in utils.test.js", 'Show tables in "models.py"')),
+        ("describe", ("Describe table DB.SCHEMA.ORDERS", "Describe table ORDERS"),
+         ("describe the schema of this JSON file", "Describe table rendering in this component")),
+        ("please", ("Show my databases please", "Can you please show me my schemas?"),
+         ("Can you please show me the tables in the sidebar?",)),
+        ("all of, a list of", ("Show all of my databases", "Show me a list of my databases"),
+         ("Show all of the tables in this document", "Show me a list of tables in the appendix")),
+        ("and", ("Show my databases and schemas",), ("Show the tables and charts on this page",)),
+        ("current place", ("Show tables in my database", "Show me the tables in the current schema"),
+         ("Show me the tables in this notebook", "Show me the tables in the current file")),
+        ("named place", ("Show me the tables in the SALES database", "Show tables in the raw_data schema"),
+         ("Show me the tables in our Postgres database", "Show me the tables in the sqlite database")),
+        ("filter", ("SHOW TABLES LIKE 'ORDERS%'", "SHOW TABLES IN DATABASE SALES STARTS WITH 'DIM' LIMIT 5"),
+         ("Show tables like this one", "Show tables with a limit of 10 rows")),
+        ("access", ("Show me the tables I have access to", "Show databases I can access", "Show tables I own"),
+         ("Show me the tables I pasted above",)),
+        ("name anywhere", ("Which roles can read FINANCE.PAYROLL.SALARIES?",),
+         ("Show me how os.path.join builds the paths to our schemas",
+          "Show me where app.config.load reads the databases setting",
+          "Show me how ASP.NET renders the tables in README.MD")),
+        ("local tool", ("Show tables in DIGITAL_SALES.PUBLIC", "Show tables in GITHUB_EVENTS"),
+         ("Fix HTTP.STATUS.OK in the React frontend", "Check PROCESS.ENV.PORT in the Python script",
+          "Show tables in database postgres", "Show tables in database mysql")),
+        ("malformed name", (), ("Show tables in A.", "Show tables in _", "Show tables in DB" + "." * 50 + "x")),
+    )
+    results = []
+    for form, routes, stays in forms:
+        for prompts, route in ((routes, "cortex"), (stays, "claude")):
+            for prompt in prompts:
+                results.append(expect(f"object command: {form}: {prompt!r} -> {route}",
+                                      analyze_with_llm_logic(prompt, SAMPLE_SKILLS)[0], route))
+        if form != "warehouse":
+            for prompt in routes:
+                results.append(expect(f"object command: no skills: {prompt!r} -> claude",
+                                      analyze_with_llm_logic(prompt, {})[0], "claude"))
+    return results
+
+
+def test_readme_routing_examples():
+    """The examples in both READMEs route as documented with a skill cache."""
+    import re
+    from route_request import analyze_with_llm_logic
+
+    plugin = Path(__file__).resolve().parents[2]
+    texts = [(plugin.parents[1] / "README.md").read_text(encoding="utf-8"),
+             (plugin / "README.md").read_text(encoding="utf-8")]
+    sections = (
+        (texts[0], r"Ask naturally[^\n]*\n\n((?:- .*\n)+)", "cortex"),
+        (texts[0], r"Non-Snowflake prompts \((.*?)\) stay in your current agent", "claude"),
+        (texts[1], r"Examples that auto-route:\n((?:- .*\n)+)", "cortex"),
+        (texts[1], r"Examples that stay in your agent:\n((?:- .*\n)+)", "claude"),
+    )
+    results = []
+    for text, pattern, route in sections:
+        match = re.search(pattern, text)
+        prompts = re.findall(r'"([^"]+)"', match.group(1)) if match else []
+        results.append(expect(f"README: examples found for {pattern[:25]!r}", len(prompts) >= 2, True))
+        for prompt in prompts:
+            results.append(expect(f"README: {prompt!r} -> {route}",
+                                  analyze_with_llm_logic(prompt, SAMPLE_SKILLS)[0], route))
+    return results
+
+
+def test_route_request_cli_with_skill_cache():
+    """route_request.py --prompt, as the router skill runs it, reads the cached skills."""
+    from security.cache_manager import CacheManager
+
+    results = []
+    script = Path(__file__).resolve().parent / "route_request.py"
+    with tempfile.TemporaryDirectory(prefix="test_route_") as home:
+        CacheManager(Path(home) / ".cache" / "cortex-skill").write("cortex-capabilities", SAMPLE_SKILLS)
+        env = {**os.environ, "HOME": home, "USERPROFILE": home}
+        env.pop("CORTEX_SKILL_CONFIG", None)
+        env.pop("CORTEX_SKILL_ORG_POLICY", None)
+        for prompt, route in (("Show my databases", "cortex"), ("Fix the bug in auth.py", "claude")):
+            run = subprocess.run([sys.executable, str(script), "--prompt", prompt], env=env, cwd=home,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            results.append(expect(f"route_request.py: skill cache was read for {prompt!r}",
+                                  run.returncode == 0 and "Warning" not in run.stderr, True))
+            got = json.loads(run.stdout)["route"] if run.returncode == 0 else run.stderr
+            results.append(expect(f"route_request.py --prompt {prompt!r} -> {route}", got, route))
     return results
 
 
@@ -1657,6 +1763,9 @@ def run_tests():
     all_results.extend(test_audit_hash_chain())
     all_results.extend(test_audit_wiring())
     all_results.extend(test_contextual_routing())
+    all_results.extend(test_object_command_routing())
+    all_results.extend(test_readme_routing_examples())
+    all_results.extend(test_route_request_cli_with_skill_cache())
     all_results.extend(test_mcp_conflict_detection())
     all_results.extend(test_prompt_filter_mcp_hook())
     all_results.extend(test_invocation_source_env())

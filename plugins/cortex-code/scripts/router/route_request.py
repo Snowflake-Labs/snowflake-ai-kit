@@ -44,6 +44,41 @@ CLAUDE_CODE_INDICATORS = [
     "read file", "write file", "edit file", "create file"
 ]
 
+# Object names. Lowercase names need an underscore, or a dot with five characters after it, so
+# "markdown" and "models.py" do not count. (?-i:...) keeps capitals significant.
+_CAPITALS = r"(?-i:_*[A-Z][A-Z0-9_$]*)"
+_QUOTED = r'"[\w$]+"'
+_PART = rf"(?:{_CAPITALS}|{_QUOTED})"
+_NAME = (rf"(?:(?!\w\b){_PART}(?:\.{_PART}){{0,2}}"           # SALES, RAW.PUBLIC, "Raw"."Public"
+         r"|[a-z][a-z0-9]*_[\w$]+"                            # sales_db
+         r"|[a-z_][\w$]*(?:\.[a-z_][\w$]*)?\.[a-z_][\w$]{4,})")  # analytics.public
+_ANY_NAME = rf"(?:[\w$]+(?:\.[\w$]+){{0,2}}|{_QUOTED}(?:\.{_QUOTED}){{0,2}})"
+
+# A prompt that is only a short object command, such as "Show my databases", "List tables in
+# analytics.public" or "Describe table ORDERS". Other words after the object make it no match:
+# "show the tables in this PDF" is local work.
+_OBJECTS = r"(?:databases|schemas|tables|warehouses|roles)"
+_SCOPE = (r" (?:in|from) (?:(?:(?:the|my|this|our) )?(?:current )?(?:account|database|schema)"
+          rf"|(?:database|schema) {_ANY_NAME}|(?:(?:the|my|our) )?{_NAME} (?:database|schema)|{_NAME})")
+_LIKE = r" like '[^']*'"
+_ACCESS = r" (?:that )?i (?:own|can access|have access to)"
+OBJECT_COMMAND = re.compile(
+    r"(?:(?:can|could) you )?(?:please )?(?:show|list|describe|desc)(?: me)?"
+    r"(?: a list of)?(?: all)?(?: of)?(?: the| my| our)? "
+    rf"(?:(?:terse |external |hybrid |event |transient )?{_OBJECTS}(?:(?:,|,? and) {_OBJECTS})*"
+    rf"(?:{_LIKE})?(?:{_SCOPE})?(?:{_LIKE})?(?: starts with '[^']*')?(?: limit \d+)?(?:{_ACCESS})?"
+    rf"|(?:table|schema|database) {_NAME})"
+    r"(?:,? please)?[ .?!;]*", re.IGNORECASE)
+
+# DB.SCHEMA.TABLE or DB.SCHEMA in capitals, anywhere in the prompt. Two-part names need five
+# characters after the dot, which leaves out README.MD, LOGO.PNG and ASP.NET.
+OBJECT_NAME = re.compile(
+    r"(?<![\w.$])[A-Z_][A-Z0-9_$]+\.(?:[A-Z_][A-Z0-9_$]*\.[A-Z_][A-Z0-9_$]*|[A-Z_][A-Z0-9_$]{4,})(?!\.?[\w$])")
+
+# Neither counts next to a local tool: "Fix HTTP.STATUS.OK in the React frontend". Whole words
+# only, so names such as DIGITAL_SALES and GITHUB_EVENTS are fine.
+LOCAL_TOOL = re.compile(rf"\b(?:{'|'.join(CLAUDE_CODE_INDICATORS)}|postgresql)\b", re.IGNORECASE)
+
 
 def load_cortex_capabilities():
     """Load cached Cortex capabilities using CacheManager."""
@@ -82,6 +117,9 @@ def analyze_with_llm_logic(prompt, capabilities):
     one_line = " ".join(prompt_lower.split())
     names_snowflake = any(name in one_line for name in (
         "snowflake", "cortex", "snowpark", "snowsql", "semantic view", "iceberg table"))
+    if not names_snowflake and not LOCAL_TOOL.search(prompt):
+        names_snowflake = bool(OBJECT_NAME.search(prompt)
+                               or OBJECT_COMMAND.fullmatch(" ".join(prompt.split())))
     if capabilities and not names_snowflake:
         prompt_lower = one_line
 
@@ -105,8 +143,9 @@ def analyze_with_llm_logic(prompt, capabilities):
             claude_score += 2
 
     # Check against Cortex skill triggers. If the prompt names Snowflake or one of its
-    # features, one trigger word is enough. Otherwise it must contain a whole phrase of two
-    # or more words: triggers are full of words like "a", "in" and "task".
+    # features, or reads like a Snowflake object command, one trigger word is enough. Otherwise
+    # it must contain a whole phrase of two or more words: triggers are full of words like "a",
+    # "in" and "task".
     for skill_name, skill_info in capabilities.items():
         for trigger in skill_info.get("triggers", []):
             trigger_lower = trigger.lower()

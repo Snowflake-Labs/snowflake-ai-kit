@@ -20,6 +20,7 @@ import route_request  # noqa: E402
 from test_hosts import (  # noqa: E402
     CLAUDE_INSTRUCTION, CLAUDE_PAYLOAD, CODEX_INSTRUCTION, CODEX_ROOT, run_filter,
 )
+from test_plugin_units import SAMPLE_SKILLS  # noqa: E402
 
 DEVIN_ROOT = "/tmp/devin-plugin"
 DEVIN_ENV = {"DEVIN_PLUGIN_ROOT": DEVIN_ROOT, "DEVIN_PROJECT_DIR": "/tmp/proj"}
@@ -163,6 +164,17 @@ class DevinMigrationRouting(unittest.TestCase):
         for prompt, *_ in MIGRATION_PROMPTS:
             with self.subTest(prompt=prompt):
                 self.assertEqual(analyze(prompt, hosts.DEVIN_CLI), ("cortex", 1.0))
+
+    def test_route_request_with_devin_host_routes_migrations_with_skill_cache(self):
+        for prompt, *_ in MIGRATION_PROMPTS:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(route_request.decide_route(prompt, SAMPLE_SKILLS, host=hosts.DEVIN_CLI),
+                                 ("cortex", 1.0))
+        # Other prompts still go through the scorer.
+        for prompt, route in (("Show my databases", "cortex"), ("Fix the bug in auth.py", "claude")):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(
+                    route_request.decide_route(prompt, SAMPLE_SKILLS, host=hosts.DEVIN_CLI)[0], route)
 
     def test_route_request_with_devin_host_general_unchanged(self):
         for prompt in NOT_MIGRATIONS:
