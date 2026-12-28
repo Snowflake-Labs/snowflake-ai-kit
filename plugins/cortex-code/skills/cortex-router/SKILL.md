@@ -1,11 +1,11 @@
 ---
 name: cortex-router
-description: "Routes Snowflake operations to the selected local CLI or remote MCP backend. Loaded by the prompt filter for requests such as 'show Snowflake warehouses', 'list Snowflake tables', 'check data quality', 'inspect governance', and 'analyze Snowflake queries'. Not for direct invocation or local file work; use $cortex-run for explicit delegation."
+description: "Routes Snowflake operations to the selected local CLI or remote MCP backend. Loaded by the prompt filter for requests such as 'show Snowflake warehouses', 'list Snowflake tables', 'check data quality', 'inspect data governance', and 'analyze Snowflake queries'. Not for direct invocation or local file work; use $cortex-run for explicit delegation."
 license: Proprietary. See LICENSE-SKILLS.md for complete terms
 user-invocable: false
 metadata:
   author: Snowflake Integration Team
-  version: 3.7.3
+  version: 3.7.4
   compatibility: Requires Python and either Cortex Code CLI or a host-authenticated managed MCP tool
 ---
 
