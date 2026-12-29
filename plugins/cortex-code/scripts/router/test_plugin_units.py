@@ -1053,7 +1053,7 @@ def test_model_effort_and_ro_default():
     args = types.SimpleNamespace(prompt="list databases", connection=None, envelope="RO", resume_last=False,
                                  resume_session_id=None, codex=True, host=None, model="claude-opus", effort="low")
     with common[0], common[1], common[2], \
-         patch("execute_cortex.subprocess.run", side_effect=mock_run), \
+         patch("execute_cortex.run_cli", side_effect=mock_run), \
          redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
         _run_codex_mode(args)
     cmd = seen.get("codex", [])
@@ -1730,7 +1730,7 @@ def test_windows_cmd_compatibility():
         with patch("execute_cortex.platform.system", return_value="Windows"):
             mock_result = MagicMock()
             mock_result.returncode = 0
-            with patch("execute_cortex.subprocess.run", return_value=mock_result) as mock_run:
+            with patch("execute_cortex.run_cli", return_value=mock_result) as mock_run:
                 result = check_cortex_cli()
                 call_args = mock_run.call_args[0][0]
     results.append(expect(
