@@ -415,8 +415,22 @@ class DevinImportedMcpConfig(unittest.TestCase):
                 self.assertIn(label, got)
 
     def test_claude_json_user_and_local_scope(self):
-        got = self.conflict({".claude.json": {"projects": {"/repo": {"mcpServers": self.SERVER}}}})
-        self.assertIn("~/.claude.json (imported from Claude Code, local scope: /repo)", got)
+        import hosts
+        # Hook-level check: user scope blocks, unrelated local scope routes normally.
+        got_user = self.conflict({".claude.json": {"mcpServers": self.SERVER}})
+        self.assertIn("~/.claude.json (imported from Claude Code, user scope)", got_user)
+        got_unrelated = self.conflict({".claude.json": {"projects": {"/unrelated-repo": {"mcpServers": self.SERVER}}}})
+        self.assertTrue(got_unrelated.startswith("[CORTEX ROUTER]"), got_unrelated)
+        with tempfile.TemporaryDirectory(prefix="test_claude_json_") as tmp:
+            home, cwd, other = Path(tmp) / "home", Path(tmp) / "project", Path(tmp) / "other"
+            home.mkdir(); cwd.mkdir(); other.mkdir()
+            (home / ".claude.json").write_text(json.dumps({
+                "projects": {str(cwd): {"mcpServers": self.SERVER}}
+            }), encoding="utf-8")
+            found = hosts.find_snowflake_mcp_server(hosts.DEVIN_CLI, home, cwd, {}, "posix")
+            self.assertIsNotNone(found)
+            self.assertIn(f"~/.claude.json (imported from Claude Code, local scope: {cwd})", found[1])
+            self.assertIsNone(hosts.find_snowflake_mcp_server(hosts.DEVIN_CLI, home, other, {}, "posix"))
 
     def test_opencode_schema(self):
         server = {"mcp": {"sf": {"type": "remote", "url": "https://acct.snowflakecomputing.com/mcp"}}}
@@ -521,10 +535,50 @@ class SnowflakeMcpServerScan(unittest.TestCase):
 
     def test_claude_local_scope_and_unrelated_servers(self):
         import hosts
-        data = {"mcpServers": {"github": {"command": "gh-mcp"}},
-                "projects": {"/repo": {"mcpServers": {"snow": {"url": "https://x.snowflakecomputing.com"}}}}}
-        found = self.scan_with(hosts.CLAUDE_CODE, {".claude.json": data})
-        self.assertEqual(found, ("snow", "~/.claude.json (local scope: /repo)"))
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home"
+            repo = Path(tmp) / "repo"
+            subdir = repo / "src" / "app"
+            sibling = Path(tmp) / "repo-2"
+            other = Path(tmp) / "other-repo"
+            for d in (home, subdir, sibling, other):
+                d.mkdir(parents=True)
+            data = {"mcpServers": {"github": {"command": "gh-mcp"}},
+                    "projects": {str(repo): {"mcpServers": {"snow": {"url": "https://x.snowflakecomputing.com"}}}}}
+            (home / ".claude.json").write_text(json.dumps(data), encoding="utf-8")
+            for host in (hosts.CLAUDE_CODE, hosts.CODEX, hosts.DEVIN_CLI):
+                with self.subTest(host=host.name):
+                    found = hosts.find_snowflake_mcp_server(host, home, repo, {}, "posix")
+                    self.assertIsNotNone(found)
+                    self.assertEqual(found[0], "snow")
+                    self.assertIn(f"local scope: {repo}", found[1])
+                    # Subdirectory inside the configured project still matches.
+                    found_sub = hosts.find_snowflake_mcp_server(host, home, subdir, {}, "posix")
+                    self.assertIsNotNone(found_sub)
+                    self.assertEqual(found_sub[0], "snow")
+                    # Sibling prefix trap and unrelated projects must NOT be blocked.
+                    self.assertIsNone(hosts.find_snowflake_mcp_server(host, home, sibling, {}, "posix"))
+                    self.assertIsNone(hosts.find_snowflake_mcp_server(host, home, other, {}, "posix"))
+
+            # Malformed ~unknown key must not crash or hide a subsequent valid matching entry.
+            malformed = {"projects": {
+                "~nonexistent_user_xyz/repo": {"mcpServers": {}},
+                str(repo): {"mcpServers": {"snow": {"url": "https://x.snowflakecomputing.com"}}},
+            }}
+            (home / ".claude.json").write_text(json.dumps(malformed), encoding="utf-8")
+            for host in (hosts.CLAUDE_CODE, hosts.CODEX, hosts.DEVIN_CLI):
+                with self.subTest(malformed_host=host.name):
+                    found = hosts.find_snowflake_mcp_server(host, home, repo, {}, "posix")
+                    self.assertIsNotNone(found)
+                    self.assertEqual(found[0], "snow")
+
+            # Relative and empty keys must be ignored even when cwd matches os.getcwd().
+            rel_data = {"projects": {
+                k: {"mcpServers": {"snow": {"command": "snowflake-mcp"}}}
+                for k in ("", ".", "..", "repo")
+            }}
+            (home / ".claude.json").write_text(json.dumps(rel_data), encoding="utf-8")
+            self.assertIsNone(hosts.find_snowflake_mcp_server(hosts.CLAUDE_CODE, home, Path.cwd(), {}, "posix"))
 
     def test_ignores_disabled_and_malformed(self):
         import hosts
