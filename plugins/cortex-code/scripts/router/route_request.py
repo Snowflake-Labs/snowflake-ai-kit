@@ -5,9 +5,11 @@ Uses semantic understanding rather than simple keyword matching.
 """
 
 import json
+import os
 import re
 import sys
 import argparse
+import unicodedata
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -17,7 +19,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 from security.config_manager import ConfigManager, ConfigValidationError
 from security.cache_manager import CacheManager
 import hosts
+import prompt_filter
 import workloads
+from execute_cortex import SSH_KEY_NAME
+from session_state import load_active_session
 
 
 # Snowflake/Cortex indicators — strong indicators always count
@@ -78,6 +83,88 @@ OBJECT_NAME = re.compile(
 # Neither counts next to a local tool: "Fix HTTP.STATUS.OK in the React frontend". Whole words
 # only, so names such as DIGITAL_SALES and GITHUB_EVENTS are fine.
 LOCAL_TOOL = re.compile(rf"\b(?:{'|'.join(CLAUDE_CODE_INDICATORS)}|postgresql)\b", re.IGNORECASE)
+
+# A follow-up about a local file, path or document is local work too: "also show me the tables in this PDF".
+# Avoid matching bare "file"/"files" (so "file formats" and "files in the stage" still resume),
+# Snowflake object names (RAW.PUBLIC, sales.orders), stage paths (@stage/file.csv), URIs (s3://...),
+# or slash dates/phrases (2026/01/01, region/country/city).
+_LOCAL_DOC_WORDS = re.compile(r"\b(?:documents?|notebook|pdf|markdown|readme)\b", re.IGNORECASE)
+_FILE_EXT = (
+    r"py|ipynb|js|jsx|ts|tsx|mjs|cjs|go|rs|java|kt|rb|php|c|h|cc|cpp|hpp|cs|swift|scala|lua|pl|"
+    r"sh|bash|zsh|ps1|bat|cmd|sql|md|rst|txt|pdf|docx?|xlsx?|pptx?|csv|tsv|json|jsonc|ya?ml|"
+    r"toml|xml|ini|cfg|conf|env|lock|html?|css|scss|less|svg|png|jpe?g|gif|webp|"
+    r"pem|key|p12|pfx|crt"
+)
+_LOCAL_PATH_PREFIX = re.compile(
+    r"^(?:(?:\.\.?|~)[\\/]|[A-Za-z]:[\\/]|\\\\|/(?:[^/\s]+/)+|/[\w.-]{2,}$)",
+    re.IGNORECASE,
+)
+_LOCAL_FILE_TOKEN = re.compile(
+    rf"^(?:[^/\s\\]+[\\/])*[^/\s\\]+\.(?:{_FILE_EXT})$",
+    re.IGNORECASE,
+)
+_LOCAL_DIR_TOKEN = re.compile(r"^(?:(?:[\w.-]+/)+|(?:[\w.-]+\\)+[\w.-]*)$")
+_LINE_REF_RE = re.compile(r":\d+(?::\d+)?$")
+# .bashrc, .config/nvim or project/.git, but not a bare file type such as .csv, .parquet or .csv.gz.
+_DOTFILE = re.compile(
+    rf"(?:^|[\\/])\.(?!(?:{_FILE_EXT}|parquet|avro|orc|gz|bz2|zst|zip|net)(?:$|[\\/.]))[A-Za-z_]",
+    re.IGNORECASE,
+)
+# $HOME/notes, ${HOME}, $env:APPDATA, %USERPROFILE%\notes or ~me/notes. A bare name must be a well-known
+# folder, so the SQL variable $region still resumes. For a bare %NAME%, see _WINDOWS_VAR.
+_HOME_VARS = r"(?:HOME|PWD|USERPROFILE|HOMEPATH|APPDATA|LOCALAPPDATA)"
+_ENV_PATH = re.compile(
+    r"^(?:\$\{?(?-i:[A-Z_][A-Z0-9_]*)\}?[\\/]|\$\{?env:\w+"
+    rf"|\$\{{?{_HOME_VARS}\}}?(?:$|[\\/])|(?:%[\w()]+%)+[\\/]|~[a-z_][\w.-]*[\\/])",
+    re.IGNORECASE,
+)
+# A bare Windows variable: %VAR% in capitals, or a well-known one such as %temp% in any case. %smith% is a
+# LIKE pattern, and so is any %NAME% in single quotes or right after LIKE, such as '%HOME%' (see _has_local_file).
+_WINDOWS_VAR = re.compile(rf"%(?:[A-Z_][A-Z0-9_]*|(?i:te?mp|{_HOME_VARS}))%")
+_LIKE_WORD = re.compile(r"i?like", re.IGNORECASE)
+_LOCAL_NAME = re.compile(
+    r"(?:^|[\\/])(?:(?:Docker|Container|Make|Jenkins|Vagrant|Gem|Pip|Proc|Rake|Just|Brew|Task|Caddy|Pod)file"
+    r"|CMakeLists|kubeconfig|known_hosts|authorized_keys)(?:\.[\w-]+)?$",
+    re.IGNORECASE,
+)
+# Folders that mean source code. Names such as app, test, docs and internal also occur in phrases like
+# "test/control" and "internal/external stages", so those paths count only if they exist (_REL_PATH).
+_CODE_DIR = re.compile(r"(?:^|/)(?:src|lib|pkg|cmd|bin|scripts|tests|tmp|node_modules)/(?!(?:dst|dest|destination)$)",
+                       re.IGNORECASE)
+_REL_PATH = re.compile(r"^[A-Za-z_][\w.-]*(?:/[\w.-]+)+$")
+_QUOTES = "`\"'\u201c\u201d\u2018\u2019"
+
+
+def _has_local_file(prompt: str) -> bool:
+    non_remote = []
+    # "~ 5%" means about; any other "~" on its own is the home folder.
+    if re.search(rf"(?<!\S)[{_QUOTES}(]*~[{_QUOTES}).,;:?!]*(?!\S)(?!\s+[$\d])", prompt):
+        return True
+    words = prompt.split()
+    for previous, raw in zip(["", *words], words):
+        token = unicodedata.normalize(
+            "NFC", raw.rstrip(".,;:?!()[]{}<>" + _QUOTES).lstrip("()[]{}<>,;:?!" + _QUOTES))
+        token = re.sub(r"['\u2019]s$", "", token)
+        if not token:
+            continue
+        if token.lower().startswith("file:"):
+            return True
+        if token.startswith("@") or "://" in token:
+            continue
+        candidate = _LINE_REF_RE.sub("", token)
+        if (_LOCAL_PATH_PREFIX.match(candidate)
+                or _LOCAL_FILE_TOKEN.fullmatch(candidate)
+                or _LOCAL_DIR_TOKEN.fullmatch(candidate)
+                or _DOTFILE.search(candidate)
+                or _ENV_PATH.match(candidate)
+                or (_WINDOWS_VAR.fullmatch(candidate) and not _LIKE_WORD.fullmatch(previous)
+                    and not raw.lstrip("([,").startswith(("'", "\u2018")))
+                or _LOCAL_NAME.search(candidate)
+                or _CODE_DIR.search(candidate)
+                or (_REL_PATH.fullmatch(candidate) and os.path.exists(candidate))):
+            return True
+        non_remote.append(token)
+    return bool(_LOCAL_DOC_WORDS.search(" ".join(non_remote)))
 
 
 def load_cortex_capabilities():
@@ -192,16 +279,24 @@ def analyze_with_llm_logic(prompt, capabilities):
         return "claude", confidence
 
 
-def decide_route(prompt, capabilities, host=None):
+def decide_route(prompt, capabilities, host=None, resuming=False):
     """Route a prompt. Hosts that support workloads send migrations to Cortex Code.
 
     Without such a host the scorer decides exactly as before. A migration names its
     source system (Postgres, MySQL, ...), which the scorer counts against Snowflake.
+
+    The scorer sees one prompt, so "also show me the biggest tables" looks local to it. With
+    resuming, the caller says the prompt continues the last Cortex session: it goes back there
+    unless it names local work.
     """
     if host is not None and host.supports_workloads:
         if workloads.classify(prompt) is not workloads.GENERAL:
             return "cortex", 1.0
-    return analyze_with_llm_logic(prompt, capabilities)
+    route, confidence = analyze_with_llm_logic(prompt, capabilities)
+    if resuming and route == "claude" and prompt.strip() and not _has_local_file(prompt) and not any(
+            local.search(prompt) for local in (LOCAL_TOOL, *prompt_filter.COMPILED_LOCAL)):
+        return "cortex", 1.0
+    return route, confidence
 
 
 def check_credential_allowlist(
@@ -210,7 +305,7 @@ def check_credential_allowlist(
     org_policy_path: Optional[Path] = None
 ) -> Dict[str, Any]:
     """
-    Check if prompt contains credential file paths from the allowlist.
+    Check if prompt contains credential file paths from the allowlist, or a default SSH key name.
 
     This function runs before routing analysis to block prompts that reference
     credential files, regardless of whether they would be routed to Cortex or Claude.
@@ -261,6 +356,17 @@ def check_credential_allowlist(
                 "pattern_matched": pattern
             }
 
+    # Allowlist entries match as plain substrings, which would also block columns such as valid_dsa.
+    ssh_key = SSH_KEY_NAME.search(prompt_lower)
+    if ssh_key:
+        return {
+            "blocked": True,
+            "route": "blocked",
+            "confidence": 1.0,
+            "reason": "Prompt names an SSH private key",
+            "pattern_matched": ssh_key.group()
+        }
+
     # No credentials detected
     return {
         "blocked": False
@@ -275,6 +381,8 @@ def main():
     parser.add_argument("--org-policy", help="Path to organization policy file")
     parser.add_argument("--host", choices=sorted(hosts.HOSTS),
                         help="Calling agent; enables its workload routing (e.g. migrations)")
+    parser.add_argument("--resume-last", action="store_true",
+                        help="The prompt continues the last Cortex session (ignored if none is active)")
     args = parser.parse_args()
 
     # Step 1: Check credential allowlist BEFORE routing
@@ -300,7 +408,8 @@ def main():
 
     # Step 3: Analyze prompt for routing
     route, confidence = decide_route(
-        args.prompt, capabilities, hosts.by_name(args.host) if args.host else None)
+        args.prompt, capabilities, hosts.by_name(args.host) if args.host else None,
+        resuming=args.resume_last and load_active_session() is not None)
 
     # Step 4: Output decision
     result = {

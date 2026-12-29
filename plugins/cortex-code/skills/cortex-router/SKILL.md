@@ -5,7 +5,7 @@ license: Proprietary. See LICENSE-SKILLS.md for complete terms
 user-invocable: false
 metadata:
   author: Snowflake Integration Team
-  version: 3.8.2
+  version: 3.8.3
   compatibility: Requires Python and either Cortex Code CLI or a host-authenticated managed MCP tool
 ---
 
@@ -61,6 +61,9 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/run_python.sh" "${CLAUDE_PLUGIN_ROOT}/script
 
 Replace `USER_PROMPT_HERE` with the actual user prompt (shell-escaped).
 
+If the prompt continues the previous Cortex turn (see [Multi-turn](#multi-turn---resume-last-vs-fresh)),
+add `--resume-last` here too. Read on its own, "also show me the biggest tables" looks like local work.
+
 The shared launcher selects a Python 3, preferring one with PyYAML.
 Use Bash (Git Bash on Windows). It never retries a failed script under another interpreter.
 If routing fails, STOP and report the error; do not bypass a configuration/policy error.
@@ -99,7 +102,7 @@ multi-turn, not one-shot batches per prompt.
 
 - **Add `--resume-last`** when the current prompt is a continuation of the
   previous Cortex turn: "keep going", "apply the top suggestion", "dig deeper",
-  "also show me ...", "and for last quarter", "fix that", or any clarification
+  "also show me ...", "and for last quarter", or any clarification
   of an answer Cortex just gave.
 - **Omit `--resume-last`** (start fresh) when the user switches topics, asks
   about a different database/warehouse, or begins a clearly new task.

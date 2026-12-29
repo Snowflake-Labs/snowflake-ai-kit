@@ -57,6 +57,10 @@ def test_credential_paths():
         ("Upload secret_key to S3", "secret_key"),
         ("Read api_key_file from disk", "api_key_file"),
         ("Read token.json from disk", "token.json"),
+        ("check id_rsa", "SSH private key"),
+        ("check deploy_id_ed25519.pub", "SSH private key"),
+        ("check id_ecdsa", "SSH private key"),
+        ("check id_dsa", "SSH private key"),
         # Safe prompts — no match
         ("Show me the weather", None),
         ("SELECT * FROM my_table", None),
@@ -67,6 +71,7 @@ def test_credential_paths():
         ("the environment variable is set", None),
         ("environmental impact assessment", None),
         ("configure the development env", None),
+        ("show paid_rsa by region", None),
     ]
     results = []
     for prompt, want in cases:
@@ -143,6 +148,26 @@ def test_session_state():
         state_path.write_text(json.dumps({"timestamp": time.time()}))
         result = session_state.load_active_session()
         results.append(expect("session: missing session_id returns None", result, None))
+
+        now = time.time()
+        for label, content in (
+            ("a list", "[]"),
+            ("null", "null"),
+            ("a string timestamp", json.dumps({"session_id": "s", "timestamp": str(now)})),
+            ("a bool timestamp", json.dumps({"session_id": "s", "timestamp": True})),
+            ("a missing timestamp", json.dumps({"session_id": "s"})),
+            ("a NaN timestamp", json.dumps({"session_id": "s", "timestamp": float("nan")})),
+            ("an infinite timestamp", json.dumps({"session_id": "s", "timestamp": float("inf")})),
+            ("a far-future timestamp", json.dumps({"session_id": "s", "timestamp": now + 86400})),
+            ("a huge integer timestamp", json.dumps({"session_id": "s", "timestamp": 10 ** 400})),
+            ("a numeric session_id", json.dumps({"session_id": 7, "timestamp": now})),
+            ("a blank session_id", json.dumps({"session_id": " ", "timestamp": now})),
+        ):
+            state_path.write_text(content)
+            results.append(expect(f"session: {label} returns None", session_state.load_active_session(), None))
+        state_path.write_text(json.dumps({"session_id": "s", "timestamp": now + 30}))
+        results.append(expect("session: small clock skew still loads",
+                              session_state.load_active_session() is not None, True))
 
         session_state.clear_active_session()
         session_state.clear_active_session()
@@ -1012,6 +1037,127 @@ def test_failed_result_is_error():
     return results
 
 
+def test_follow_up_routing():
+    """A follow-up to a Cortex answer goes back to Cortex; other prompts route as without the flag."""
+    from route_request import analyze_with_llm_logic, decide_route
+    from security.cache_manager import CacheManager
+
+    results = []
+    follow_ups = ("also show me the biggest tables", "keep going", "drill into the top customer",
+                  "and for last quarter", "also show me the file formats", "also list files in the stage",
+                  "also check sales.orders", "yes/no breakdown by region",
+                  "also show me the tables modified since 2026/01/01",
+                  "also show me the tables by region/country/city",
+                  "also show me the tables loaded from @my_stage/orders.csv",
+                  "also check @my_stage/reports/summary.pdf",
+                  "also check s3://bucket/raw/events.json",
+                  "also check s3://bucket/documents/orders.csv",
+                  "also split it by dev/staging/prod", "also show internal/external stages",
+                  "also compare test/control", "also show traffic by src/dst",
+                  "also list the .csv and .parquet files in the stage", "also list the .csv.gz ones",
+                  "also filter by $region", "also show customers like %smith%",
+                  "also filter where name like %smith%", "also filter where name like '%smith%'",
+                  "also filter where status like '%ERROR%'", "also filter where status like %ERROR%",
+                  "also filter where status ilike any ('%ERROR%', '%FAILED%')",
+                  "also show tables like '%TEMP%'", "also filter where category like '%HOME%'",
+                  "where name ILIKE '%APPDATA%'", "like %USERPROFILE%", "also filter where category like '%HOME'",
+                  "also show regions with revenue ~ 5M", "also show the customer\u2019s \u201ctop orders\u201d")
+    local = ("Now fix the bug in auth.py", "also show me the tables in the React app",
+             "commit that and push it", "now write a unit test for it", "also show me the tables in schema.sql",
+             "also show me the tables in orders.test.sql", "also show me the tables in `orders.test.sql`.",
+             "also show me the tables in sales.2025.xlsx",
+             "also check main.go", "also show me the ones in config.xml",
+             "look at src/app/", "also show me the tables in `src/app/`.", "look at `./scripts`",
+             "also show me the tables in /tmp/reports/", "also show me the tables in /tmp",
+             "also show me the tables in /workspace", "also show me the tables in /a/reports/",
+             "also show me the tables in /tmp/résultats.csv",
+             "also show me the tables in /tmp/re\u0301sultats.csv",
+             "also show me the tables in ./queries.sql:42",
+             "also show me the tables in ./queries/*.sql",
+             "also show me the tables in /tmp/*.csv",
+             "also show me the tables in /tmp/orders+returns.csv",
+             "also show me the tables in file:///tmp/orders.csv",
+             "also show me the tables in .\\src\\app\\",
+             r"also show me the tables in \\server\share\orders.csv",
+             r"look at C:\Users\me\project", "look at C:/Users/me/project",
+             "also show me the tables in this PDF", "also show me the tables in the markdown file",
+             "and the ones in models.py",
+             "read my .bashrc", "read my .bashrc's aliases", "check .gitconfig", "look in .config/nvim",
+             "look in project/.git", "what is in $HOME/notes", "what is in ${HOME}/notes", "what is in $HOME?",
+             "what is in ${HOME}", r"what is in $env:USERPROFILE\notes", r"what is in %USERPROFILE%\notes",
+             "what is in %APPDATA%", "read %TEMP%", "read %TMP%", "read %temp%", "read %VAR%",
+             "read %HOME%", "read %APPDATA%", "read %USERPROFILE%", "read %userprofile%", "read %LOCALAPPDATA%",
+             "read %HOME%/notes", r"read '%APPDATA%\notes'",
+             "what is in \"%TEMP%\"?", "what is in `%MY_DIR2%`?", "read ~", "what is in `~`?", "look at ~me/notes",
+             "open file:/etc/passwd", "read \u201c/etc/hosts\u201d", "read \u2018~/notes\u2019",
+             "compare with Dockerfile", "compare with the Makefile.", "check docker/Dockerfile.dev",
+             "read CMakeLists", "show me src/app", "show me web/src/app",
+             "read server.pem", "read server.key", "load cert.p12", "load cert.pfx", "read ca.crt",
+             "show my kubeconfig", "print known_hosts", "add my key to authorized_keys",
+             "", "   ")
+    for prompts, resumed in ((follow_ups, "cortex"), (local, "claude")):
+        for prompt in prompts:
+            results.append(expect(f"follow-up: {prompt!a} without a session -> claude",
+                                  decide_route(prompt, SAMPLE_SKILLS)[0], "claude"))
+            results.append(expect(f"follow-up: {prompt!a} resuming -> {resumed}",
+                                  decide_route(prompt, SAMPLE_SKILLS, resuming=True)[0], resumed))
+    results.append(expect("follow-up: a prompt that routes anyway keeps its result",
+                          decide_route("Show my Snowflake warehouses", SAMPLE_SKILLS, resuming=True),
+                          analyze_with_llm_logic("Show my Snowflake warehouses", SAMPLE_SKILLS)))
+
+    # The command the router runs. Only a recent session counts, and blocked paths stay blocked.
+    script = Path(__file__).resolve().parent / "route_request.py"
+    question = "also show me the biggest tables"
+    for case, age, flags, prompt, want in (
+        ("active session", 0, ["--resume-last"], question, "cortex"),
+        ("no flag", 0, [], question, "claude"),
+        ("no session", None, ["--resume-last"], question, "claude"),
+        ("old session", 31 * 60, ["--resume-last"], question, "claude"),
+        ("credential path", 0, ["--resume-last"], "also show me ~/.ssh/made_up_key", "blocked"),
+        ("SSH key name", 0, ["--resume-last"], "check id_rsa", "blocked"),
+        ("SSH key name, no flag", None, [], "check id_rsa", "blocked"),
+        ("ed25519 key name, no flag", None, [], "check id_ed25519", "blocked"),
+        ("SSH key path, no flag", None, [], "check ~/.ssh/id_ed25519", "blocked"),
+        ("column ending in id_dsa_amount", None, [],
+         "in Snowflake sum SALES.PUBLIC.ORDERS.valid_dsa_amount", "cortex"),
+        ("column ending in id_dsa", None, [], "group by valid_dsa", "claude"),
+        ("column containing id_rsa", None, [], "show me paid_rsa_total by month", "claude"),
+        ("future session", -86400, ["--resume-last"], question, "claude"),
+        ("missing relative path", 0, ["--resume-last"], "show me app/web", "cortex"),
+        ("existing relative path", 0, ["--resume-last"], "show me app/models", "claude"),
+    ):
+        with tempfile.TemporaryDirectory(prefix="test_follow_up_") as home:
+            CacheManager(Path(home) / ".cache" / "cortex-skill").write("cortex-capabilities", SAMPLE_SKILLS)
+            (Path(home) / "app" / "models").mkdir(parents=True)
+            if age is not None:
+                state = Path(home) / ".cache" / "cortex-router" / "active-session.json"
+                state.parent.mkdir(parents=True)
+                state.write_text(json.dumps({"session_id": "s", "timestamp": time.time() - age}), encoding="utf-8")
+            env = {**os.environ, "HOME": home, "USERPROFILE": home}
+            env.pop("CORTEX_SKILL_CONFIG", None)
+            env.pop("CORTEX_SKILL_ORG_POLICY", None)
+            run = subprocess.run([sys.executable, str(script), "--prompt", prompt, *flags], env=env, cwd=home,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            got = json.loads(run.stdout)["route"] if run.returncode == 0 and run.stdout else run.stderr
+            results.append(expect(f"follow-up: route_request.py: {case} -> {want}", got, want))
+
+    # Every place that tells an agent to run the check says to pass the flag with it.
+    import hosts
+    plugin = Path(__file__).resolve().parents[2]
+    for name, text, start, end in (
+        ("cortex-router-agent", (plugin / "agents" / "cortex-router-agent.md").read_text(encoding="utf-8"),
+         "## Step 1", "## Step 2"),
+        ("cortex-router", (plugin / "skills" / "cortex-router" / "SKILL.md").read_text(encoding="utf-8"),
+         "## Step 2", "## Step 3"),
+        ("codex", hosts.CODEX.routing_instruction("/p"), "Step 2", "Step 3"),
+        ("devin", hosts.DEVIN_CLI.routing_instruction("/p"), "Step 2", "Step 3"),
+    ):
+        step = text.split(start, 1)[1].split(end, 1)[0]
+        results.append(expect(f"follow-up: {name} passes --resume-last to the routing check",
+                              "--resume-last" in step, True))
+    return results
+
+
 def test_model_effort_and_ro_default():
     """--model/--effort reach cortex in both paths (issue #56); --envelope defaults to RO."""
     from unittest.mock import patch, MagicMock
@@ -1846,6 +1992,7 @@ def run_tests():
     all_results.extend(test_object_command_routing())
     all_results.extend(test_readme_routing_examples())
     all_results.extend(test_route_request_cli_with_skill_cache())
+    all_results.extend(test_follow_up_routing())
     all_results.extend(test_mcp_conflict_detection())
     all_results.extend(test_prompt_filter_mcp_hook())
     all_results.extend(test_invocation_source_env())
