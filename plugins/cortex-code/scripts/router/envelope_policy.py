@@ -52,21 +52,39 @@ DESTRUCTIVE_BASH_PATTERNS = (
     re.compile(r"\bdd\s+if=.*of=/dev/\S"),
 )
 
-READ_ONLY_SQL_PREFIXES = (
-    "select", "show", "describe", "desc ", "explain", "with ", "use ",
+_READ_ONLY_SQL_START = re.compile(
+    r"^(?:select|show|describe|explain|desc|with|use)(?![a-z0-9_$])"
 )
+_LINE_BREAK_RE = re.compile(r"[\r\n]")
 
 
 def _strip_sql(stmt: str) -> str:
-    return stmt.strip().lstrip("(").lstrip().lower()
+    s = stmt
+    while True:
+        s = s.lstrip()
+        if s.startswith("--"):
+            brk = _LINE_BREAK_RE.search(s)
+            if brk is None:
+                return ""
+            s = s[brk.end():]
+        elif s.startswith("/*"):
+            end = s.find("*/", 2)
+            if end == -1:
+                return s.lower()  # Unclosed block comment: fail closed.
+            s = s[end + 2:]
+        elif s.startswith("("):
+            s = s[1:]
+        else:
+            break
+    return s.lower()
 
 
 def _is_read_only_sql(resource: str) -> bool:
-    lowered = _strip_sql(resource).rstrip().rstrip(";")
-    # A second statement could be anything; a ';' inside a literal is denied too (fail closed).
-    if ";" in lowered:
+    # A second statement could be anything; a ';' inside a comment or literal is denied too (fail closed).
+    if ";" in resource.rstrip().rstrip(";"):
         return False
-    return any(lowered.startswith(p) for p in READ_ONLY_SQL_PREFIXES)
+    lowered = _strip_sql(resource).rstrip().rstrip(";")
+    return bool(_READ_ONLY_SQL_START.match(lowered))
 
 
 # Shell fragments that turn an otherwise-safe command into a write or a
@@ -81,15 +99,58 @@ UNSAFE_SHELL_FRAGMENT_PATTERNS = (
     re.compile(r"`"),                        # backtick substitution
     re.compile(r";\s*\S"),                   # command chaining `a; b`
     re.compile(r"&&\s*\S"),                  # `a && b`
-    re.compile(r"\|\|\s*\S"),                # `a || b`
     re.compile(r"\bsudo\b"),                 # privilege escalation
     re.compile(r"\btee\b"),                  # tee writes
     re.compile(r"\bxargs\s+rm\b"),           # piped deletion
-    re.compile(r"\n"),                       # newline runs a second command
     re.compile(r"\|\s*(?:sh|bash|zsh|dash|ksh|python[\d.]*|perl|ruby|node|xargs)\b"),
     re.compile(r"\s-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)\b"),  # find actions
     re.compile(r"\s--output(?:=|\s|$)"),     # git diff/log --output writes a file (not --output-format)
 )
+
+# Checked only outside single/double quotes so multiline `snow sql -q "..."`
+# queries and SQL `||` string concatenation are not rejected as shell operators.
+UNQUOTED_UNSAFE_SHELL_PATTERNS = (
+    re.compile(r"\|\|\s*\S"),                # `a || b`
+    re.compile(r"\n"),                       # newline runs a second command
+)
+
+
+def _strip_quoted(command: str) -> str | None:
+    """Return command with single- and double-quoted substrings emptied, or None if unsafe/unclosed."""
+    out = []
+    quote = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote is None:
+            if ch == "\\" and i + 1 < n:
+                out.append(ch)
+                out.append(command[i + 1])
+                i += 2
+                continue
+            if ch == "#" and (i == 0 or command[i - 1] in " \t\n;|&()"):
+                return None  # Unquoted shell comment can desync quotes across newlines; fail closed.
+            if ch == "$" and i + 1 < n and command[i + 1] in ("'", '"'):
+                return None  # ANSI-C $'...' / $"..." quoting can desync quote state; fail closed.
+            if ch in ("'", '"'):
+                quote = ch
+            out.append(ch)
+        elif quote == "'":
+            if ch == "'":
+                quote = None
+                out.append(ch)
+        else:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and command[i + 1] == "{":
+                return None  # Double-quoted ${...} can nest quotes and desync quote state; fail closed.
+            if ch == '"':
+                quote = None
+                out.append(ch)
+        i += 1
+    return None if quote is not None else "".join(out)
 
 # Redirect operators that indicate writes. Checked only on unquoted shell
 # tokens (after shlex splitting) so that `=>` inside quoted SQL is safe.
@@ -138,7 +199,14 @@ def _has_redirect_in_unquoted_tokens(command: str) -> bool:
 def _has_unsafe_fragments(command: str) -> bool:
     if _has_redirect_in_unquoted_tokens(command):
         return True
-    return any(p.search(command) for p in UNSAFE_SHELL_FRAGMENT_PATTERNS)
+    if any(p.search(command) for p in UNSAFE_SHELL_FRAGMENT_PATTERNS):
+        return True
+    if not any(p.search(command) for p in UNQUOTED_UNSAFE_SHELL_PATTERNS):
+        return False
+    unquoted = _strip_quoted(command)
+    if unquoted is None:
+        return True
+    return any(p.search(unquoted) for p in UNQUOTED_UNSAFE_SHELL_PATTERNS)
 
 
 def _snow_sql_is_read_only(command: str) -> bool:
