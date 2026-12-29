@@ -151,9 +151,32 @@ function Install-CortexCodeCLI {
         Invoke-WebRequest -Uri "https://ai.snowflake.com/static/cc-scripts/install.ps1" -OutFile $tempScript -UseBasicParsing
         & $tempScript
         Remove-Item $tempScript -ErrorAction SilentlyContinue
-        if ($LASTEXITCODE -eq 0) { Write-Ok "Cortex Code CLI installed"; return $true }
     }
     catch { }
+    # The script's exit status isn't reliable: after installing, it normally leaves tar's, which is an
+    # error when tar can't create the package's symlinks, or it can fail at its PATH question. Check
+    # that cortex runs instead. A function finds it for the rest of this script without changing PATH.
+    $onPath = Test-Command "cortex"
+    if (-not $onPath -and (Test-Path -LiteralPath "$env:LOCALAPPDATA\cortex\bin\cortex.cmd")) {
+        function script:cortex { & "$env:LOCALAPPDATA\cortex\bin\cortex.cmd" @args }
+    }
+    Write-Msg "Checking that Cortex Code CLI starts..."
+    # Under "Stop", Windows PowerShell 5.1 fails when a command writes to a redirected stderr.
+    $ErrorActionPreference = "Continue"
+    $starts = $false
+    try {
+        & cortex --version *> $null
+        $starts = ($LASTEXITCODE -eq 0)
+    }
+    catch { }
+    if ($starts) {
+        Write-Ok "Cortex Code CLI installed"
+        if (-not $onPath) {
+            Write-Warn "cortex is in $env:LOCALAPPDATA\cortex\bin, which is not on this terminal's PATH. Open a new terminal."
+            Write-Msg "  If it still isn't found, add that folder to your user PATH."
+        }
+        return $true
+    }
     Write-Err "Could not install Cortex Code CLI. See $Troubleshoot"
 }
 
