@@ -204,6 +204,16 @@ class ClaudeRouterModelOption(unittest.TestCase):
                 self.assertIn("router_model option is not one of inherit, haiku, sonnet, opus", text)
                 self.assertNotIn(value, text)
 
+    def test_manifest_option_key_matches_the_variable_the_hook_reads(self):
+        # Claude Code exports each userConfig key as CLAUDE_PLUGIN_OPTION_<KEY>. A rename on either
+        # side would silently turn the option off.
+        manifest_path = Path(__file__).resolve().parents[2] / ".claude-plugin" / "plugin.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        exported = [f"CLAUDE_PLUGIN_OPTION_{key.upper()}" for key in manifest["userConfig"]]
+        texts = [run_filter(CLAUDE_PAYLOAD, env={name: "haiku"}) for name in exported]
+        self.assertTrue(any("Set the Agent tool's model to haiku. " in text for text in texts),
+                        f"no option in plugin.json sets the router model; exported: {exported}")
+
     def test_codex_and_devin_ignore_the_option(self):
         import hosts
         for name in ("codex", "devin_cli"):
