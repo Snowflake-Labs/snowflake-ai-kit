@@ -103,6 +103,10 @@ foreach ($d in $skillDirs) {
     Test-Check "skills/$d exists" (Test-Path $p)
 }
 
+# Claude Code router agent
+$routerAgent = Join-Path $PluginDir "agents\cortex-router-agent.md"
+Test-Check "agents/cortex-router-agent.md exists" (Test-Path $routerAgent)
+
 # Router scripts (current architecture)
 $routerScripts = @(
     "config.yaml.example",

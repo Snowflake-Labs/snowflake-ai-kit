@@ -88,6 +88,10 @@ foreach ($d in $skillDirs) {
     Write-Result "skills/$d exists" $(if (Test-Path $p) { "PASS" } else { "FAIL" })
 }
 
+# Claude Code router agent
+$routerAgent = Join-Path $PluginDir "agents\cortex-router-agent.md"
+Write-Result "agents/cortex-router-agent.md exists" $(if (Test-Path $routerAgent) { "PASS" } else { "FAIL" })
+
 # Router scripts (current architecture)
 $routerScripts = @(
     "backend.py",

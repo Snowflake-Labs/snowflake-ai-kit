@@ -99,6 +99,9 @@ check "skills/cortex-router exists"  test -d "$PLUGIN_DIR/skills/cortex-router"
 check "skills/cortex-run exists"     test -d "$PLUGIN_DIR/skills/cortex-run"
 check "skills/cortex-setup exists"   test -d "$PLUGIN_DIR/skills/cortex-setup"
 
+# Claude Code router agent
+check "agents/cortex-router-agent.md exists" test -f "$PLUGIN_DIR/agents/cortex-router-agent.md"
+
 # Core router scripts
 ROUTER_SCRIPTS=(
     "backend.py"

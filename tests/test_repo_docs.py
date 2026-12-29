@@ -709,15 +709,18 @@ class CortexSetupConflictCheckTests(unittest.TestCase):
         self.assertIn("OK", result.stdout)
 
 
-class ReadOnlyDefaultTests(unittest.TestCase):
-    """Every agent and both routing skills default to the RO envelope."""
+ROUTING_DOCS = ("skills/cortex-router/SKILL.md", "agents/cortex-router-agent.md", "skills/cortex-run/SKILL.md")
 
-    def test_skills_default_to_ro(self):
-        for name in ("cortex-router", "cortex-run"):
-            skill = read(CORTEX_DIR / "skills" / name / "SKILL.md")
-            with self.subTest(skill=name):
-                self.assertIn("Default to **RO**", skill)
-                self.assertNotIn("Default to **RW**", skill)
+
+class ReadOnlyDefaultTests(unittest.TestCase):
+    """Every host, both routing skills and the router agent default to the RO envelope."""
+
+    def test_routing_docs_default_to_ro(self):
+        for name in ROUTING_DOCS:
+            doc = read(CORTEX_DIR / name)
+            with self.subTest(doc=name):
+                self.assertIn("Default to **RO**", doc)
+                self.assertNotIn("Default to **RW**", doc)
 
     def test_every_host_instruction_defaults_to_ro(self):
         import sys
@@ -726,7 +729,7 @@ class ReadOnlyDefaultTests(unittest.TestCase):
         for host in (hosts.CLAUDE_CODE, hosts.CODEX, hosts.DEVIN_CLI):
             text = host.routing_instruction("/plugin")
             with self.subTest(host=host.name):
-                # Claude Code's instruction defers to the cortex-router skill (checked above).
+                # Claude Code's instruction defers to cortex-router-agent (checked above).
                 if "--envelope" in text:
                     self.assertIn('--envelope "RO"', text)
                     self.assertNotIn('--envelope "RW"', text)
@@ -735,13 +738,19 @@ class ReadOnlyDefaultTests(unittest.TestCase):
 class ModelAndLauncherDocsTests(unittest.TestCase):
     """--model/--effort are documented (#56); docs say the launcher prefers a Python with PyYAML (#54)."""
 
-    def test_skills_document_model_and_effort(self):
-        for name in ("cortex-router", "cortex-run"):
-            skill = read(CORTEX_DIR / "skills" / name / "SKILL.md")
-            with self.subTest(skill=name):
-                self.assertIn("--model", skill)
-                self.assertIn("--effort", skill)
-                self.assertIn("--resume-last", skill)
+    def test_routing_docs_cover_model_and_effort(self):
+        for name in ROUTING_DOCS:
+            doc = read(CORTEX_DIR / name)
+            with self.subTest(doc=name):
+                self.assertIn("--model", doc)
+                self.assertIn("--effort", doc)
+                self.assertIn("--resume-last", doc)
+
+    def test_readme_documents_router_model_option(self):
+        readme = read(CORTEX_DIR / "README.md")
+        for text in ("router_model", "`inherit`", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+            with self.subTest(text=text):
+                self.assertIn(text, readme)
 
     def test_docs_describe_pyyaml_aware_launcher(self):
         for path in (CORTEX_DIR / "README.md", REPO_ROOT / "AGENTS.md"):

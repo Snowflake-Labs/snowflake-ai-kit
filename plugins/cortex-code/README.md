@@ -11,7 +11,7 @@ The default backend is the local CLI. An opt-in remote backend delegates to a ho
 
 A lightweight keyword filter (`prompt_filter.py`) runs on every prompt as a `UserPromptSubmit` hook. When it detects Snowflake-related patterns, it tells your agent how to hand the prompt to Cortex Code:
 
-- **Claude Code** loads the `cortex-router` skill, which runs the routing check and then Cortex Code.
+- **Claude Code** calls the `cortex-router-agent` agent, which runs the routing check and then Cortex Code in its own context, so neither the check nor Cortex's raw output enters the main session. It uses the RO envelope unless the main session tags the request as a change. It runs on your session's model unless you [choose another](#router-model-claude-code).
 - **OpenAI Codex**, **Devin CLI**, and **Devin Desktop** get the same steps as direct commands with the plugin's script paths filled in.
 
 Examples that auto-route:
@@ -43,6 +43,7 @@ In Devin CLI and Devin Desktop, the command is `/snowflake-cortex-code:cortex-ru
 - **Cortex Code CLI** (`cortex`) installed and on your PATH, with a Snowflake connection
 - **Python 3.9 or later** on your PATH as `python3` or `python` (`py -3` on Windows)
 - **Bash**: on Windows, [Git Bash](https://git-scm.com/download/win), which hooks and skill commands run in
+- **Model:** no specific model is needed. In Claude Code, the router uses your session's model by default.
 - **Local mode (default):** the Cortex Code CLI above.
 - **Remote mode (opt-in):** an authenticated native MCP connection in your agent, exposing a Snowflake-managed `CODING_AGENT` tool, instead of the CLI. See [Remote MCP setup](REMOTE_MCP.md).
 
@@ -209,6 +210,29 @@ Organizations requiring per-command local policy must not use remote mode.
 See [approval and data boundaries](REMOTE_MCP.md#approval-and-data-boundaries).
 
 ## Configuration
+
+### Router model (Claude Code)
+
+The `router_model` option sets the model for the agent that hands prompts to Cortex Code. It doesn't change the model Cortex Code itself uses.
+
+- `inherit` (default): the router runs on your session's model. If you set `CLAUDE_CODE_SUBAGENT_MODEL`, it follows that instead, like your other subagents.
+- `haiku`, `sonnet` or `opus`: the router runs on that model. `haiku` costs less, but your provider or gateway must serve it. If it uses its own model ID, set `ANTHROPIC_DEFAULT_HAIKU_MODEL` to that ID.
+
+Change it in `/config` (Claude Code 2.1.269 or later), or in `~/.claude/settings.json`:
+
+```json
+{
+  "pluginConfigs": {
+    "snowflake-cortex-code@snowflake-ai-kit": {
+      "options": { "router_model": "haiku" }
+    }
+  }
+}
+```
+
+If the chosen model isn't available, Claude is told to retry on your session's model and to say that the option needs changing. Codex and Devin don't use this option.
+
+### Router config file
 
 Hooks and skill commands use `scripts/run_python.sh` in Bash (Git Bash on Windows).
 The launcher tries `python3`, then `python`, then `py -3`, in PATH order. It uses the first Python 3 with PyYAML on PATH (so an activated venv without PyYAML doesn't shadow one that has it), otherwise the first Python 3.

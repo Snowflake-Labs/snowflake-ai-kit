@@ -89,17 +89,44 @@ def _claude_mcp_sources(home: Path, cwd: Path, _env=None, _os_name=None) -> list
     ]
 
 
+# Aliases the Agent tool accepts; it takes no full model IDs.
+_ROUTER_MODELS = ("haiku", "sonnet", "opus")
+
+
+def _router_model_instruction() -> str:
+    """How to set the router agent's model, from the plugin's router_model option."""
+    # Claude Code exports userConfig options to hooks, empty when the user hasn't set one.
+    model = os.environ.get("CLAUDE_PLUGIN_OPTION_ROUTER_MODEL", "").strip().lower()
+    if model in _ROUTER_MODELS:
+        return (
+            f"Set the Agent tool's model to {model}. "
+            "If the agent fails because that model isn't available, call it again without a model. Then tell the user: "
+            f"the plugin's router_model option is set to {model}, which their provider doesn't serve, so the router "
+            "used the session's model; set router_model to inherit to stop this. It is not a Cortex Code problem. "
+        )
+    session_model = "Do not set the Agent tool's model. "
+    if model in ("", "inherit"):
+        return session_model
+    return session_model + (
+        "Unless you already have, tell the user that the plugin's router_model option is not one of inherit, "
+        f"{', '.join(_ROUTER_MODELS)}, so the router used the session's model. "
+    )
+
+
 def _claude_code_instruction(_plugin_root: str) -> str:
     return (
         "[CORTEX ROUTER] This prompt may need Cortex Code CLI. "
-        "Load the snowflake-cortex-code:cortex-router skill using the Skill tool, "
-        "then follow ALL steps IN ORDER — do NOT skip any steps. "
-        "Step 1: verify cortex CLI is installed. "
-        "Step 2: run route_request.py to check if this should go to Cortex or stay in Claude Code. "
-        "Step 3: ONLY if Step 2 says route=cortex, execute via execute_cortex.py. "
-        "If this prompt is a follow-up to a previous Cortex turn "
-        "(continue/keep going/drill in/also/fix that), pass --resume-last "
-        "to execute_cortex.py so Cortex sees prior context. "
+        "Call the Agent tool with subagent_type snowflake-cortex-code:cortex-router-agent "
+        "and prompt set to the user's prompt, word for word. "
+        + _router_model_instruction() +
+        "Prefix the prompt with tags that reflect what the user asked for: "
+        "[RW] if the user asked for a change (create, alter, drop, insert, update, delete, load), "
+        "[resume] if it continues the previous Cortex turn (continue/keep going/drill in/also/fix that), "
+        "and [connection=NAME] if the user named a Snowflake connection. "
+        "If Cortex's answer isn't good enough, call it again with [resume] plus [model=NAME] and/or "
+        "[effort=minimal|low|medium|high|xhigh|max]. "
+        "The agent returns Cortex's result, or 'route: claude', in which case handle the request yourself. "
+        "If it runs in the background, wait for its result before you answer. "
         "Do NOT load snowflake-cortex-code:cortex-run (that is for explicit $cortex-run invocation only)."
     )
 

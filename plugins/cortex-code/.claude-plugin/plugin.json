@@ -1,6 +1,6 @@
 {
   "name": "snowflake-cortex-code",
-  "version": "3.7.4",
+  "version": "3.8.0",
   "description": "Route Snowflake prompts from Claude Code to the local Cortex Code CLI or an opt-in managed MCP Coding Agent.",
   "author": {
     "name": "Snowflake"
@@ -9,5 +9,13 @@
   "repository": "https://github.com/Snowflake-Labs/snowflake-ai-kit",
   "license": "Apache-2.0",
   "keywords": ["snowflake", "cortex-code", "auto-routing", "sql", "data"],
-  "skills": "./skills"
+  "skills": "./skills",
+  "userConfig": {
+    "router_model": {
+      "type": "string",
+      "title": "Router model",
+      "description": "Model for the agent that hands Snowflake prompts to Cortex Code: inherit (your session's model), haiku, sonnet or opus. haiku costs less if your provider serves it.",
+      "default": "inherit"
+    }
+  }
 }
