@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Mapping
@@ -44,8 +45,9 @@ class Host:
     _routing_instruction: Callable[[str], str]
     _install_message: Callable[[], str]
     _mcp_config_sources: Callable[..., list]
-    # Prompts starting with this prefix already invoke the plugin explicitly; don't reroute them.
+    # Prompts starting with this prefix or matching this pattern already invoke the plugin explicitly; don't reroute them.
     explicit_prefix: str | None = None
+    explicit_pattern: re.Pattern[str] | None = None
     _explicit_context: Callable[[str], str] | None = None
     # Instructions for non-GENERAL workloads; set only on hosts that support them.
     _workload_instruction: Callable[[str, "workloads.Workload"], str] | None = None
@@ -73,7 +75,12 @@ class Host:
         return self._mcp_config_sources(home, cwd, env or {}, os_name or os.name)
 
     def is_explicit_invocation(self, prompt: str) -> bool:
-        return bool(self.explicit_prefix) and prompt.lstrip().startswith(self.explicit_prefix)
+        stripped = prompt.lstrip()
+        if self.explicit_prefix and stripped.startswith(self.explicit_prefix):
+            return True
+        if self.explicit_pattern and self.explicit_pattern.match(stripped):
+            return True
+        return False
 
 
 def plugin_root(env: Mapping[str, str]) -> str:
@@ -175,6 +182,12 @@ def _codex_install() -> str:
     )
 
 
+_EXPLICIT_SKILL_CMD = re.compile(
+    r"^(?:[$]|/)(?:snowflake-cortex-code:)?(?:cortex-run|cortex-setup)(?:$|\s)",
+    re.IGNORECASE,
+)
+
+
 CLAUDE_CODE = Host(
     name="claude_code",
     entrypoint="Claude Code Plugin",
@@ -182,6 +195,7 @@ CLAUDE_CODE = Host(
     _routing_instruction=_claude_code_instruction,
     _install_message=_claude_code_install,
     _mcp_config_sources=_claude_mcp_sources,
+    explicit_pattern=_EXPLICIT_SKILL_CMD,
 )
 
 CODEX = Host(
@@ -191,6 +205,7 @@ CODEX = Host(
     _routing_instruction=_codex_instruction,
     _install_message=_codex_install,
     _mcp_config_sources=_claude_mcp_sources,
+    explicit_pattern=_EXPLICIT_SKILL_CMD,
 )
 
 

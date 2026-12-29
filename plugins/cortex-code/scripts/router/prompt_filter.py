@@ -98,8 +98,11 @@ def _remote_selected() -> bool:
         return True  # Surface the error without attempting a local fallback.
 
 
-def _backend_instruction(prompt: str, workload=None) -> str | None:
-    """Remote-backend context for a routed prompt, or None to use the host's local instruction."""
+def _backend_instruction(prompt: str, workload=None, explicit: bool = False) -> str | None:
+    """Remote-backend context for a routed prompt, or None to use the host's local instruction.
+
+    An explicit command gets only the STOP messages: its skill does its own remote routing.
+    """
     try:
         backend = resolve_backend()
     except BackendConfigError as error:
@@ -111,7 +114,7 @@ def _backend_instruction(prompt: str, workload=None) -> str | None:
     from execute_cortex import check_credential_paths
     if check_credential_paths(prompt):
         return "STOP. Prompt references a credential path; remote delegation is blocked."
-    return remote_routing_instruction(backend)
+    return None if explicit else remote_routing_instruction(backend)
 
 
 def check_prompt(prompt: str, host=None) -> str | None:
@@ -170,19 +173,24 @@ def main():
 
     explicit = host.is_explicit_invocation(str(prompt))
     if explicit:
-        result = host.explicit_invocation_context(hosts.plugin_root(os.environ))
+        # Hosts without their own explicit context still get the backend and credential checks.
+        result = (host.explicit_invocation_context(hosts.plugin_root(os.environ))
+                  or _backend_instruction(str(prompt), explicit=True))
     else:
         result = check_prompt(str(prompt), host)
-    if result:
+    if explicit or result:
         remote = _remote_selected()
         if remote:
             # Remote mode never touches the local CLI, its policy file, or MCP conflict checks.
-            print(json.dumps({
-                "hookSpecificOutput": {
-                    "hookEventName": "UserPromptSubmit",
-                    "additionalContext": result,
-                }
-            }))
+            if result:
+                print(json.dumps({
+                    "hookSpecificOutput": {
+                        "hookEventName": "UserPromptSubmit",
+                        "additionalContext": result,
+                    }
+                }))
+            else:
+                print("{}")
             return
 
         from security.config_manager import ConfigManager, ConfigValidationError
@@ -213,13 +221,15 @@ def main():
                     "additionalContext": host.install_message(),
                 }
             }
-        else:
+        elif result:
             output = {
                 "hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
                     "additionalContext": result,
                 }
             }
+        else:
+            output = {}
         print(json.dumps(output))
     else:
         print("{}")
