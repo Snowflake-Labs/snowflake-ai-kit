@@ -22,6 +22,7 @@ import hosts
 from session_state import load_active_session, save_active_session
 from security import config_manager
 from backend import local_execution_error
+from cli_process import run_cli, stop_tree
 
 # Audit output is best-effort; configuration validation is mandatory.
 _audit_logger = None
@@ -101,9 +102,9 @@ def check_cortex_cli() -> bool:
     if not shutil.which("cortex"):
         return False
     try:
-        result = subprocess.run(
+        result = run_cli(
             _cortex_cmd(["--version"]),
-            capture_output=True, text=True, timeout=5
+            text=True, timeout=5
         )
         return result.returncode == 0
     except subprocess.TimeoutExpired:
@@ -404,6 +405,8 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
             "error": None
         }
 
+        got_result = False
+        stopped_on_timeout = False
         for line in process.stdout:
             if not line.strip():
                 continue
@@ -472,6 +475,7 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
                         print(f"[Cortex] Using tool: {item.get('name')}", file=sys.stderr)
 
             elif event_type == "result":
+                got_result = True
                 results["final_result"] = event.get("result")
                 results["error"] = result_error(event)
                 print(f"[Cortex] Result received.", file=sys.stderr)
@@ -485,6 +489,8 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
+            stopped_on_timeout = platform.system() == "Windows"
+            stop_tree(process)  # On Windows, terminate() stops only cmd.exe.
             process.terminate()
             try:
                 process.wait(timeout=2)
@@ -492,7 +498,7 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
                 process.kill()
                 process.wait()
 
-        if process.returncode not in (0, -15):
+        if not (got_result and stopped_on_timeout) and process.returncode not in (0, -15):
             stderr_output = process.stderr.read() if process.stderr else ""
             results["error"] = stderr_output
             print(f"Error: Cortex exited with code {process.returncode}", file=sys.stderr)
@@ -520,6 +526,7 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
 
     except Exception as e:
         try:
+            stop_tree(process)
             process.terminate()
             process.wait(timeout=2)
         except Exception:
@@ -537,10 +544,10 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
 
 
 def _run_codex_mode(args):
-    """Codex execution path: subprocess.run with auto-approve, no MCP, no pipe.
+    """Codex execution path: run_cli with auto-approve, no MCP, no pipe.
 
     This avoids the bidirectional stdin/stdout pipe that Codex background
-    terminals can't handle. Uses subprocess.run which cleanly passes input
+    terminals can't handle. Uses run_cli which cleanly passes input
     and waits for completion.
     """
     backend_error = local_execution_error()
@@ -602,10 +609,9 @@ def _run_codex_mode(args):
     print("→ Running Cortex (this takes ~20-30s)...", flush=True)
 
     try:
-        completed = subprocess.run(
+        completed = run_cli(
             cmd,
             input=prompt_message.encode("utf-8"),
-            capture_output=True,
             timeout=600,
             env=env,
         )
@@ -680,7 +686,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume", dest="resume_session_id", default=None,
                        help="Resume a specific cortex session by id")
     parser.add_argument("--codex", action="store_true",
-                       help="Codex mode: auto-approve tools, skip MCP, use subprocess.run")
+                       help="Codex mode: auto-approve tools, skip MCP, use run_cli")
     parser.add_argument("--host", choices=sorted(hosts.HOSTS),
                        help="Calling agent, recorded as the Cortex Code entrypoint")
     return parser
@@ -690,7 +696,7 @@ def main():
     """Main execution function."""
     args = build_parser().parse_args()
 
-    # Codex mode: simple subprocess.run path (no bidirectional pipe)
+    # Codex mode: simple run_cli path (no bidirectional pipe)
     if args.codex:
         return _run_codex_mode(args)
 

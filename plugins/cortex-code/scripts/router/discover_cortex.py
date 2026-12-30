@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 
 from backend import BackendConfigError, resolve_backend, remote_routing_instruction
+from cli_process import run_cli
 
 # Add parent directory to path for security imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -46,10 +47,8 @@ def _cortex_cmd(args):
 def run_command(cmd):
     """Run command and return output."""
     try:
-        result = subprocess.run(
+        result = run_cli(
             cmd if isinstance(cmd, list) else cmd.split(),
-            shell=False,
-            capture_output=True,
             text=True,
             timeout=30  # `skill list` runs longer than `--version`, which can take ~13s cold.
         )
@@ -70,9 +69,9 @@ def discover_cortex_skills():
     else:
         # Verify cortex is functional (not a stub)
         try:
-            check = subprocess.run(
+            check = run_cli(
                 _cortex_cmd(["--version"]),
-                capture_output=True, text=True, timeout=5
+                text=True, timeout=5
             )
             if check.returncode != 0:
                 cortex_missing = True

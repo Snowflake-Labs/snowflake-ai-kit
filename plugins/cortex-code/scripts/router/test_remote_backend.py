@@ -195,7 +195,7 @@ class BackendTests(unittest.TestCase):
     def test_remote_skill_discovery_never_spawns_cli(self):
         with patch.dict(os.environ, REMOTE_SETTINGS, clear=True), \
                 patch.object(discover_cortex.shutil, "which", side_effect=AssertionError("CLI lookup")), \
-                patch.object(subprocess, "run", side_effect=AssertionError("CLI execution")):
+                patch.object(subprocess, "Popen", side_effect=AssertionError("CLI execution")):
             self.assertEqual(discover_cortex.discover_cortex_skills(), {})
 
     def test_claude_local_execution_is_guarded(self):
@@ -209,7 +209,7 @@ class BackendTests(unittest.TestCase):
     def test_codex_local_execution_is_guarded(self):
         output = io.StringIO()
         with patch.dict(os.environ, REMOTE_SETTINGS, clear=True), \
-                patch.object(subprocess, "run", side_effect=AssertionError("CLI execution")), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError("CLI execution")), \
                 redirect_stdout(output):
             code = execute_cortex._run_codex_mode(SimpleNamespace())
         self.assertEqual(code, 1)

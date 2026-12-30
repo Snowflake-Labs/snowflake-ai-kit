@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -193,7 +194,7 @@ class ConfigTests(unittest.TestCase):
         args = argparse.Namespace(prompt="show tables", envelope="RO", connection=None,
                                   resume_session_id=None, resume_last=False)
         completed = subprocess.CompletedProcess([], 0, b'{"type":"result","result":"ok"}\n', b"")
-        with patch.object(execute_cortex.subprocess, "run", return_value=completed) as run, \
+        with patch.object(execute_cortex, "run_cli", return_value=completed) as run, \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(execute_cortex._run_codex_mode(args), 0)
             run.assert_called_once()
@@ -264,7 +265,7 @@ class ConfigTests(unittest.TestCase):
             return subprocess.CompletedProcess([], status, f" - demo: {self.root / 'demo'}\n", "")
 
         with patch.object(discover_cortex.shutil, "which", return_value=which and str(self.root / which)), \
-             patch.object(discover_cortex.subprocess, "run", side_effect=launch) as run, \
+             patch.object(discover_cortex, "run_cli", side_effect=launch) as run, \
              patch.object(discover_cortex, "get_cortex_share_dir", return_value=self.share), \
              patch.object(discover_cortex.os, "getcwd", return_value=str(self.root / project)), \
              patch.object(sys, "argv", ["discover_cortex.py", "--cache-dir", str(self.cache)]), \
@@ -531,7 +532,7 @@ class ConfigTests(unittest.TestCase):
 
             with self.subTest(list_hangs=list_hangs), \
                  patch.object(discover_cortex.shutil, "which", return_value=str(self.cli)), \
-                 patch.object(discover_cortex.subprocess, "run", side_effect=launch), \
+                 patch.object(discover_cortex, "run_cli", side_effect=launch), \
                  patch.object(discover_cortex, "get_cortex_share_dir", return_value=self.share), \
                  patch.object(discover_cortex.os, "getcwd", return_value=str(self.root)), \
                  patch.object(sys, "argv", ["discover_cortex.py", "--cache-dir", str(self.cache)]), \
@@ -613,6 +614,196 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 0)
         self.assertEqual(json.loads(output.getvalue()), {})
         loader.assert_not_called()
+
+
+class WindowsTimeoutTests(unittest.TestCase):
+    """Issue #68: a time limit must hold when cmd.exe starts the CLI.
+
+    Windows runs the real cmd.exe and taskkill. Elsewhere shell scripts stand in for them
+    and subprocess.run takes its own Windows branch, so the process tree, the open pipes
+    and the endless wait are still real.
+    """
+    LIFETIME = 15  # How long the CLI holds the pipes if nothing stops it.
+    BOUND = 10  # Generous for a slow machine: the limits below are 0.5 seconds.
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.beats, self.stop = self.root / "beats", self.root / "stop"
+        self.addCleanup(self.end_cli)
+        child = self.root / "child.py"
+        child.write_text(
+            "import os, pathlib, time\n"
+            "print('{\"type\": \"result\", \"result\": \"ok\"}', flush=True)\n"
+            f"end = time.monotonic() + {self.LIFETIME}\n"
+            f"pathlib.Path({str(self.root / 'pid')!r}).write_text(str(os.getpid()))\n"
+            f"while time.monotonic() < end and not os.path.exists({str(self.stop)!r}):\n"
+            f"    with open({str(self.beats)!r}, 'a') as beats:\n"
+            "        beats.write('.')\n"
+            "    time.sleep(0.05)\n", encoding="utf-8")
+        if os.name == "nt":
+            self.cli = self.root / "cortex.cmd"
+            self.cli.write_text(f'@"{sys.executable}" "{child}"\n', encoding="utf-8")
+        else:
+            self.cli = self.root / "cortex"
+            self.script("cortex", f"{shlex.quote(sys.executable)} {shlex.quote(str(child))}\nexit $?")
+            self.script("cmd.exe", 'shift\n"$@"\nexit $?')
+            self.script("System32/taskkill.exe",
+                        f'[ "$1 $2 $3" = "/T /F /PID" ] && kill -0 "$4" || exit 128\n'
+                        f'kill -9 "$4" $(cat {shlex.quote(str(self.root / "pid"))})')
+
+    def script(self, name, body):
+        path = self.root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/sh\n" + body + "\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def end_cli(self):
+        self.stop.touch()
+        time.sleep(0.5)
+
+    def cli_is_running(self):
+        before = self.beats.stat().st_size
+        time.sleep(0.5)
+        return self.beats.stat().st_size > before
+
+    @contextlib.contextmanager
+    def windows(self):
+        """Use short limits that start once the CLI is up, and Windows behaviour everywhere."""
+        def short(method):
+            def call(process, *args, timeout=None):
+                if timeout and timeout >= 5:  # The callers' limits, not the helper's own.
+                    deadline = time.monotonic() + 30
+                    while not self.beats.exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    timeout = 0.5
+                return method(process, *args, timeout=timeout)
+            return call
+
+        popen, kill = subprocess.Popen, subprocess.Popen.kill
+
+        def windows_kill(process):
+            kill(process)
+            subprocess._mswindows = True  # Makes subprocess.run wait for the pipes, as on Windows.
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(shutil, "which", return_value=str(self.cli)))
+            stack.enter_context(patch.object(popen, "communicate", short(popen.communicate)))
+            stack.enter_context(patch.object(popen, "wait", short(popen.wait)))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            if os.name != "nt":
+                stack.enter_context(patch.dict(os.environ, {
+                    "SystemRoot": str(self.root), "PATH": f"{self.root}{os.pathsep}{os.environ['PATH']}"}))
+                stack.enter_context(patch.object(platform, "system", return_value="Windows"))
+                stack.enter_context(patch.object(subprocess, "_mswindows", False))
+                stack.enter_context(patch.object(popen, "kill", windows_kill))
+            yield
+
+    def codex_error(self):
+        args = argparse.Namespace(prompt="show tables", envelope="RO", connection=None,
+                                  resume_session_id=None, resume_last=False)
+        with patch.object(execute_cortex, "_check_envelope_allowed", return_value=None), \
+             patch.object(execute_cortex, "local_execution_error", return_value=None), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(execute_cortex._run_codex_mode(args), 1)
+        text = output.getvalue()
+        return json.loads(text[text.index("{"):])["error"]
+
+    def test_a_timeout_stops_the_cli_and_keeps_what_callers_report(self):
+        import discover_cortex
+        for name, call, expected in (
+            ("version", execute_cortex.check_cortex_cli, "^True$"),
+            ("skills", lambda: discover_cortex.run_command(discover_cortex._cortex_cmd(["skill", "list"])),
+             r"^\('', 'Command timed out', 1\)$"),
+            ("codex", self.codex_error, "timed out after 600 seconds$"),
+        ):
+            with self.subTest(caller=name):
+                with self.windows():
+                    start = time.monotonic()
+                    reported = call()
+                    elapsed = time.monotonic() - start
+                self.assertRegex(str(reported), expected)
+                self.assertLess(elapsed, self.BOUND)
+                self.assertFalse(self.cli_is_running())
+            self.beats.unlink()
+
+    def test_a_streaming_cli_that_does_not_exit_is_stopped(self):
+        with patch.object(execute_cortex, "check_mcp_conflict", return_value=None), \
+             patch.object(execute_cortex, "check_cortex_cli", return_value=True), \
+             patch.object(execute_cortex, "_check_envelope_allowed", return_value=None), \
+             patch.object(execute_cortex, "local_execution_error", return_value=None), \
+             patch.object(execute_cortex, "_get_audit_logger", return_value=None), self.windows():
+            start = time.monotonic()
+            results = execute_cortex.execute_cortex_streaming("show tables", envelope="RO")
+            elapsed = time.monotonic() - start
+        self.assertEqual(results["final_result"], "ok")
+        self.assertIsNone(results["error"])
+        self.assertLess(elapsed, self.BOUND)
+        self.assertFalse(self.cli_is_running())
+
+    def test_posix_streaming_timeout_still_reports_nonzero_exit_error(self):
+        fake_proc = unittest.mock.MagicMock()
+        fake_proc.stdout = ['{"type": "result", "result": "ok"}\n']
+        fake_proc.stderr = io.StringIO("cleanup failed\n")
+        fake_proc.returncode = 1
+        fake_proc.wait.side_effect = [subprocess.TimeoutExpired(["cortex"], 5), 1]
+        with patch.object(execute_cortex, "check_mcp_conflict", return_value=None), \
+             patch.object(execute_cortex, "check_cortex_cli", return_value=True), \
+             patch.object(execute_cortex, "_check_envelope_allowed", return_value=None), \
+             patch.object(execute_cortex, "local_execution_error", return_value=None), \
+             patch.object(execute_cortex, "_get_audit_logger", return_value=None), \
+             patch.object(execute_cortex.platform, "system", return_value="Darwin"), \
+             patch.object(execute_cortex.subprocess, "Popen", return_value=fake_proc):
+            results = execute_cortex.execute_cortex_streaming("show tables", envelope="RO")
+        self.assertEqual(results["error"], "cleanup failed\n")
+
+    def test_a_timeout_holds_when_the_tree_kill_does_not_work(self):
+        failures = {"missing": None, "fails": "exit 1", "hangs": "exec sleep 30"}
+        for name, body in failures.items():
+            if os.name == "nt" and name != "missing":
+                continue  # The real taskkill can't be replaced there.
+            with self.subTest(taskkill=name), self.windows(), contextlib.ExitStack() as stack:
+                if os.name == "nt":
+                    stack.enter_context(patch("cli_process.stop_tree"))
+                elif body:
+                    self.script("System32/taskkill.exe", body)
+                else:
+                    (self.root / "System32" / "taskkill.exe").unlink()
+                start = time.monotonic()
+                self.assertTrue(execute_cortex.check_cortex_cli())
+                self.assertLess(time.monotonic() - start, self.BOUND)
+                self.assertTrue(self.cli_is_running(), "the CLI must still hold the pipes")
+            self.end_cli()
+            self.stop.unlink()
+            self.beats.unlink()
+
+    def test_a_cli_that_finishes_gives_the_same_result_as_subprocess_run(self):
+        from cli_process import run_cli
+        code = ("import os, sys; print(os.environ['PROBE'], sys.stdin.read()); "
+                "print('problem', file=sys.stderr); sys.exit(3)")
+        cmd = [sys.executable, "-c", code]
+        env = {**os.environ, "PROBE": "probe"}
+        for options in ({"input": b"prompt"}, {"input": "prompt", "text": True},
+                        {"stdin": subprocess.DEVNULL, "text": True}):
+            with self.subTest(options=options):
+                expected = subprocess.run(cmd, capture_output=True, timeout=60, env=env, **options)
+                self.assertEqual(expected.returncode, 3)
+                for system in ("Windows", "Linux"):
+                    with patch.object(platform, "system", return_value=system):
+                        result = run_cli(cmd, timeout=60, env=env, **options)
+                    self.assertEqual(vars(result), vars(expected))
+
+    def test_other_systems_do_not_use_taskkill(self):
+        from cli_process import run_cli, stop_tree
+        with patch.object(platform, "system", return_value="Darwin"), \
+             patch.object(subprocess, "Popen", side_effect=AssertionError("started a process")), \
+             patch.object(subprocess, "run") as run:
+            stop_tree(None)
+            run.assert_not_called()
+            self.assertIs(run_cli(["cortex"], timeout=5, text=True), run.return_value)
+            run.assert_called_once_with(["cortex"], input=None, capture_output=True, timeout=5, text=True)
 
 
 class LauncherTests(unittest.TestCase):
