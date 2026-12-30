@@ -108,8 +108,11 @@ UNSAFE_SHELL_FRAGMENT_PATTERNS = (
 )
 
 # Checked only outside single/double quotes so multiline `snow sql -q "..."`
-# queries and SQL `||` string concatenation are not rejected as shell operators.
+# queries, SQL `||` string concatenation, and `=>` inside quotes are not
+# rejected as shell operators, while adjacent redirects like `echo "a||b">OUT`
+# are caught even when shlex keeps them attached to a quoted word.
 UNQUOTED_UNSAFE_SHELL_PATTERNS = (
+    re.compile(r">"),                        # any unquoted output redirect (incl. adjacent `"...">file`)
     re.compile(r"\|\|\s*\S"),                # `a || b`
     re.compile(r"\n"),                       # newline runs a second command
 )
@@ -125,8 +128,14 @@ def _strip_quoted(command: str) -> str | None:
         ch = command[i]
         if quote is None:
             if ch == "\\" and i + 1 < n:
-                out.append(ch)
-                out.append(command[i + 1])
+                nxt = command[i + 1]
+                if nxt == "\n":
+                    return None  # Line continuation can splice operators/keywords; fail closed.
+                if nxt in (">", "\\"):
+                    out.append("x")
+                else:
+                    out.append(ch)
+                    out.append(nxt)
                 i += 2
                 continue
             if ch == "#" and (i == 0 or command[i - 1] in " \t\n;|&()"):
