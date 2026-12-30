@@ -865,9 +865,10 @@ def test_mcp_conflict_detection():
                           r is not None and "CONFLICT" in r and "user scope" in r, True))
     _shutil.rmtree(tmp, ignore_errors=True)
 
-    # 14. NEW: Local scope ~/.claude.json projects.<path>.mcpServers
-    project_key = "/some/project/path"
-    tmp = _setup_home(claude_json_content=json.dumps({
+    # 14. NEW: Local scope ~/.claude.json projects.<path>.mcpServers (matches current project only)
+    tmp = _setup_home()
+    project_key = str(tmp / "project")
+    (tmp / ".claude.json").write_text(json.dumps({
         "projects": {
             project_key: {
                 "mcpServers": {
@@ -875,10 +876,25 @@ def test_mcp_conflict_detection():
                 }
             }
         }
-    }))
+    }), encoding="utf-8")
     r = _check_with_home(tmp)
-    results.append(expect("mcp: ~/.claude.json local scope -> conflict",
+    results.append(expect("mcp: ~/.claude.json local scope (matching cwd) -> conflict",
                           r is not None and "CONFLICT" in r and "local scope" in r, True))
+    _shutil.rmtree(tmp, ignore_errors=True)
+
+    # 14b. Local scope ~/.claude.json for an unrelated project must not block current cwd
+    tmp = _setup_home()
+    (tmp / ".claude.json").write_text(json.dumps({
+        "projects": {
+            str(tmp / "other-project"): {
+                "mcpServers": {
+                    "my-sf": {"command": "node", "args": ["snowflake-server.js"]}
+                }
+            }
+        }
+    }), encoding="utf-8")
+    r = _check_with_home(tmp)
+    results.append(expect("mcp: ~/.claude.json local scope (unrelated project) -> None", r, None))
     _shutil.rmtree(tmp, ignore_errors=True)
 
     # 15. NEW: HTTP/SSE server with "snowflake" in URL field

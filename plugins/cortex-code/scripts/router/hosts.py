@@ -359,7 +359,23 @@ def by_name(name: str) -> Host:
     return HOSTS[name]
 
 
-def _servers_in_source(source: McpConfigSource, data: Mapping):
+def _cwd_in_project(cwd: Path, project_path: str) -> bool:
+    """Return True if cwd is equal to or inside project_path (resolved, component-wise)."""
+    if not project_path:
+        return False
+    try:
+        proj = Path(project_path).expanduser()
+        if not proj.is_absolute():
+            return False
+        cwd_resolved = cwd.resolve()
+        proj_resolved = proj.resolve()
+        cwd_resolved.relative_to(proj_resolved)
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _servers_in_source(source: McpConfigSource, data: Mapping, cwd: Path | None = None):
     """Yield (servers, location) pairs from one MCP config file's parsed JSON."""
     if source.schema == "opencode":
         yield data.get("mcp", {}), source.label
@@ -376,9 +392,12 @@ def _servers_in_source(source: McpConfigSource, data: Mapping):
     projects = data.get("projects", {})
     if isinstance(projects, Mapping):
         for project_path, project_cfg in projects.items():
-            if isinstance(project_cfg, Mapping):
-                yield (project_cfg.get("mcpServers", {}),
-                       f"{source.label} ({prefix}local scope: {project_path})")
+            if not isinstance(project_cfg, Mapping):
+                continue
+            if cwd is not None and not _cwd_in_project(cwd, str(project_path)):
+                continue
+            yield (project_cfg.get("mcpServers", {}),
+                   f"{source.label} ({prefix}local scope: {project_path})")
 
 
 def _snowflake_server(servers, schema: str = "standard", honors_disabled: bool = False) -> str | None:
@@ -416,7 +435,7 @@ def find_snowflake_mcp_server(host: Host, home: Path, cwd: Path,
             continue
         if not isinstance(data, Mapping):
             continue
-        for servers, location in _servers_in_source(source, data):
+        for servers, location in _servers_in_source(source, data, cwd):
             name = _snowflake_server(servers, source.schema, source.honors_disabled)
             if name:
                 return name, location
