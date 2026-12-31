@@ -5,7 +5,7 @@ license: Proprietary. See LICENSE-SKILLS.md for complete terms
 user-invocable: true
 metadata:
   author: Snowflake
-  version: 3.8.2
+  version: 3.8.3
 ---
 
 # Cortex Code (Explicit Invocation)
@@ -148,7 +148,7 @@ not one-shot batches per prompt.
 
 - **Add `--resume-last`** when the current prompt is a continuation of the
   previous Cortex turn: "keep going", "apply the top suggestion", "dig deeper",
-  "also show me ...", "and for last quarter", "fix that", or any clarification
+  "also show me ...", "and for last quarter", or any clarification
   of an answer Cortex just gave.
 - **Omit `--resume-last`** (start fresh) when the user switches topics, asks
   about a different database/warehouse, or begins a clearly new task.

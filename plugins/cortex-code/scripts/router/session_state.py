@@ -18,6 +18,8 @@ from typing import Optional
 STATE_DIR = Path.home() / ".cache" / "cortex-router"
 STATE_FILE_NAME = "active-session.json"
 STALE_AFTER_SECONDS = 30 * 60
+# A clock corrected backwards may leave a recent session slightly in the future.
+CLOCK_SKEW_SECONDS = 60
 
 
 def _state_path() -> Path:
@@ -25,19 +27,23 @@ def _state_path() -> Path:
 
 
 def load_active_session() -> Optional[dict]:
-    """Return the persisted active session dict, or None if missing/stale."""
-    path = _state_path()
-    if not path.exists():
-        return None
+    """Return the persisted active session dict, or None if missing, stale or malformed."""
     try:
-        data = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
+        data = json.loads(_state_path().read_text())
+    except (OSError, ValueError, RecursionError):  # ValueError: bad JSON or bad encoding
+        return None
+    if not isinstance(data, dict):
         return None
 
-    if time.time() - data.get("timestamp", 0) > STALE_AFTER_SECONDS:
+    session_id = data.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
         return None
 
-    if not data.get("session_id"):
+    # type(), because bool is an int. NaN fails both comparisons.
+    timestamp = data.get("timestamp")
+    now = time.time()
+    if type(timestamp) not in (int, float) or not (
+            now - STALE_AFTER_SECONDS <= timestamp <= now + CLOCK_SKEW_SECONDS):
         return None
 
     return data

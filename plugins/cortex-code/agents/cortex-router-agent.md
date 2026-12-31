@@ -30,6 +30,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/scripts/run_python.sh" "${CLAUDE_PLUGIN_ROOT}/script
   --prompt "USER_PROMPT"
 ```
 
+- **`[resume]`** → add `--resume-last`. Read on its own, "also show me the biggest tables" looks like local work.
 - JSON output has **`"route": "claude"`** → reply with exactly `route: claude` and stop. The caller handles the request.
 - JSON output has **`"route": "cortex"`** → go to Step 2.
 

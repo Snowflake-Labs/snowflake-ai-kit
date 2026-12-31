@@ -51,8 +51,12 @@ def _get_audit_logger(config=None):
         return None
 
 
+# Default SSH private key names. Bounded, so columns such as valid_dsa and paid_rsa_total do not match.
+SSH_KEY_NAME = re.compile(r'(?<![a-z0-9])id_(?:rsa|dsa|ecdsa|ed25519)(?![a-z0-9])')
+
 CREDENTIAL_PATTERNS: list[Tuple[re.Pattern, str]] = [
     (re.compile(r'\.ssh/'), ".ssh/"),
+    (SSH_KEY_NAME, "SSH private key"),
     (re.compile(r'\.snowflake/'), ".snowflake/"),
     (re.compile(r'(?<![a-z])\.env(?:\b|[./])'), ".env"),
     (re.compile(r'\bcredentials\.json\b'), "credentials.json"),
