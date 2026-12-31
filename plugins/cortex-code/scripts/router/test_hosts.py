@@ -602,5 +602,147 @@ class SnowflakeMcpServerScan(unittest.TestCase):
                 self.assertIsNone(execute_cortex.check_mcp_conflict(hosts.CLAUDE_CODE))
 
 
+class ExplicitSkillBypassTests(unittest.TestCase):
+    """Explicit cortex-run and cortex-setup commands ($ or / prefix) bypass auto-routing on Claude Code and Codex."""
+
+    EXPLICIT_PROMPTS = (
+        "$cortex-run",
+        "$cortex-run analyze query performance for the last 7 days",
+        "$CORTEX-RUN show my tables",
+        "  $cortex-run show my tables",
+        "/cortex-run show my tables",
+        "/snowflake-cortex-code:cortex-run show my tables",
+        "$cortex-setup",
+        "/cortex-setup",
+        "/snowflake-cortex-code:cortex-setup",
+    )
+
+    def test_claude_explicit_commands_return_empty_context(self):
+        for prompt in self.EXPLICIT_PROMPTS:
+            for installed in (True, False):
+                with self.subTest(prompt=prompt, installed=installed):
+                    got = run_filter(
+                        {**CLAUDE_PAYLOAD, "prompt": prompt},
+                        env={"CLAUDECODE": "1"},
+                        cortex_installed=installed,
+                    )
+                    self.assertEqual(got, "")
+
+    def test_codex_explicit_commands_return_empty_context(self):
+        for prompt in self.EXPLICIT_PROMPTS:
+            for installed in (True, False):
+                with self.subTest(prompt=prompt, installed=installed):
+                    got = run_filter(
+                        {"prompt": prompt},
+                        env={"PLUGIN_ROOT": "/plugin"},
+                        cortex_installed=installed,
+                    )
+                    self.assertEqual(got, "")
+
+    def test_explicit_commands_still_enforce_mcp_conflict_in_local_mode(self):
+        server = {"mcpServers": {"snowflake": {"command": "snowflake-mcp"}}}
+        for label, payload, env in (
+            ("claude", {**CLAUDE_PAYLOAD, "prompt": "$cortex-run show tables"}, {"CLAUDECODE": "1"}),
+            ("codex", {"prompt": "$cortex-run show tables"}, {"PLUGIN_ROOT": "/plugin"}),
+        ):
+            with self.subTest(host=label):
+                got = run_filter(payload, env=env, files={"cwd/.mcp.json": server})
+                self.assertTrue(got.startswith("STOP. A Snowflake MCP server"), got)
+
+    def test_explicit_commands_still_fail_closed_on_invalid_config(self):
+        import subprocess
+        script = Path(__file__).resolve().parent / "prompt_filter.py"
+        for label, payload, extra_env in (
+            ("claude", {**CLAUDE_PAYLOAD, "prompt": "$cortex-run show tables"}, {"CLAUDECODE": "1"}),
+            ("codex", {"prompt": "$cortex-run show tables"}, {"PLUGIN_ROOT": "/plugin"}),
+        ):
+            with self.subTest(host=label), tempfile.TemporaryDirectory(prefix="test_explicit_cfg_") as tmp:
+                env = {k: v for k, v in os.environ.items() if k not in HOST_ENV_VARS}
+                env.update({
+                    "HOME": tmp,
+                    "USERPROFILE": tmp,
+                    "CORTEX_SKILL_CONFIG": "/nonexistent/missing.yaml",
+                    **extra_env,
+                })
+                env.pop("CORTEX_SKILL_ORG_POLICY", None)
+                proc = subprocess.run(
+                    [sys.executable, str(script)],
+                    input=json.dumps(payload),
+                    text=True,
+                    capture_output=True,
+                    cwd=tmp,
+                    env=env,
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 2, proc.stderr)
+
+    def test_explicit_commands_in_remote_mode_return_empty_context(self):
+        server = {"mcpServers": {"snowflake": {"command": "snowflake-mcp"}}}
+        remote_env = {
+            "CORTEX_PLUGIN_BACKEND": "remote",
+            "CORTEX_PLUGIN_MCP_TOOL": "mcp__snowflake__coding_agent",
+        }
+        for label, payload, env in (
+            ("claude", {**CLAUDE_PAYLOAD, "prompt": "$cortex-run show tables"},
+             {"CLAUDECODE": "1", **remote_env}),
+            ("codex", {"prompt": "$cortex-run show tables"},
+             {"PLUGIN_ROOT": "/plugin", **remote_env}),
+        ):
+            with self.subTest(host=label):
+                got = run_filter(payload, env=env, cortex_installed=False, files={"cwd/.mcp.json": server})
+                self.assertEqual(got, "")
+
+    def test_explicit_commands_in_remote_mode_still_block_credential_paths(self):
+        remote_env = {
+            "CORTEX_PLUGIN_BACKEND": "remote",
+            "CORTEX_PLUGIN_MCP_TOOL": "mcp__snowflake__coding_agent",
+        }
+        for prompt in ("$cortex-run show me ~/.ssh/id_rsa",
+                       "/snowflake-cortex-code:cortex-run show me ~/.ssh/id_rsa"):
+            for label, payload, env in (
+                ("claude", CLAUDE_PAYLOAD, {"CLAUDECODE": "1"}),
+                ("codex", {}, {"PLUGIN_ROOT": "/plugin"}),
+            ):
+                with self.subTest(host=label, prompt=prompt):
+                    got = run_filter({**payload, "prompt": prompt}, env={**env, **remote_env})
+                    self.assertTrue(got.startswith("STOP. Prompt references a credential path"), got)
+
+    def test_explicit_commands_still_report_invalid_backend_config(self):
+        for settings, message in (
+            ({"CORTEX_PLUGIN_BACKEND": "remote", "CORTEX_PLUGIN_MCP_TOOL": ""},
+             "STOP. Remote mode requires CORTEX_PLUGIN_MCP_TOOL"),
+            ({"CORTEX_PLUGIN_BACKEND": "typo"},
+             "STOP. CORTEX_PLUGIN_BACKEND must be 'local' or 'remote'"),
+        ):
+            for label, payload, env in (
+                ("claude", CLAUDE_PAYLOAD, {"CLAUDECODE": "1"}),
+                ("codex", {}, {"PLUGIN_ROOT": "/plugin"}),
+            ):
+                with self.subTest(host=label, settings=settings):
+                    got = run_filter({**payload, "prompt": "$cortex-run show tables"},
+                                     env={**env, **settings})
+                    self.assertTrue(got.startswith(message), got)
+
+    def test_devin_explicit_command_in_remote_mode_keeps_plugin_root_context(self):
+        got = run_filter(
+            {**DEVIN_PAYLOAD, "prompt": "/snowflake-cortex-code:cortex-run show tables"},
+            env={**DEVIN_ENV, "CORTEX_PLUGIN_BACKEND": "remote",
+                 "CORTEX_PLUGIN_MCP_TOOL": "mcp__snowflake__coding_agent"},
+        )
+        self.assertTrue(got.startswith(f'[CORTEX CODE PLUGIN] The plugin root is "{DEVIN_ROOT}"'), got)
+
+    def test_non_prefix_or_similar_name_still_routes(self):
+        for prompt in (
+            "how do I use $cortex-run?",
+            "$cortex-runner show my snowflake tables",
+            "/cortex-setup-guide for snowflake",
+        ):
+            with self.subTest(prompt=prompt):
+                got_claude = run_filter({**CLAUDE_PAYLOAD, "prompt": prompt}, env={"CLAUDECODE": "1"})
+                got_codex = run_filter({"prompt": prompt}, env={"PLUGIN_ROOT": "/plugin"})
+                self.assertIn("[CORTEX ROUTER]", got_claude)
+                self.assertIn("[CORTEX ROUTER]", got_codex)
+
+
 if __name__ == "__main__":
     unittest.main()
