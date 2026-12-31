@@ -75,6 +75,42 @@ def test_credential_paths():
     return results
 
 
+# Windows paths use backslashes, so a credential path must match whichever separator it uses.
+WINDOWS_CREDENTIAL_PROMPTS = (
+    (r"Read C:\Users\me\.ssh\id_rsa", ".ssh/"),
+    (r"Show me %USERPROFILE%\.snowflake\connections.toml", ".snowflake/"),
+    (r"Open \\server\home\me\.aws\credentials", ".aws/credentials"),
+    (r"Read C:\Users\me\.kube\config", ".kube/config"),
+    (r"Load C:\repo\.env\local", ".env"),
+    (r"Read C:/Users/me\.ssh\config", ".ssh/"),
+    # Windows drops a trailing dot from a folder name, so ".ssh." opens ".ssh".
+    (r"Read C:\Users\me\.ssh.\id_rsa", ".ssh/"),
+    (r"Show me C:\Users\me\.snowflake..\connections.toml", ".snowflake/"),
+    (r"Read C:\\Users\\me\\.ssh\\id_rsa", ".ssh/"),
+    (r"Read \\?\C:\Users\me\.aws\credentials", ".aws/credentials"),
+    (r"Read C:/Users/me/.ssh./id_rsa", ".ssh/"),
+    (r"Open C:\Users\me\.aws.\credentials", ".aws/credentials"),
+    (r"Read C:\x\..\.ssh\id_rsa", ".ssh/"),
+)
+# Backslashes that name no credential file stay allowed.
+WINDOWS_SAFE_PROMPTS = (
+    r"List the tables in C:\data\exports",
+    r"SELECT REPLACE(path, '\', '/') FROM files",
+    r"Escape a quote with \' in Snowflake",
+    "run ./build.sh then see ../docs/",
+    "open https://example.com./ and wait.../then",
+)
+
+
+def test_windows_credential_paths():
+    results = []
+    for prompt, want in WINDOWS_CREDENTIAL_PROMPTS:
+        results.append(expect(f"cred_check (windows): {prompt[:50]}", check_credential_paths(prompt), want))
+    for prompt in WINDOWS_SAFE_PROMPTS:
+        results.append(expect(f"cred_check (windows, safe): {prompt[:50]}", check_credential_paths(prompt), None))
+    return results
+
+
 # ── build_envelope_prompt ─────────────────────────────────────────
 
 def test_build_envelope_prompt():
@@ -726,6 +762,12 @@ def test_route_request_cli_with_skill_cache():
                                   run.returncode == 0 and "Warning" not in run.stderr, True))
             got = json.loads(run.stdout)["route"] if run.returncode == 0 else run.stderr
             results.append(expect(f"route_request.py --prompt {prompt!r} -> {route}", got, route))
+        # The router's own credential check blocks Windows paths too, before any routing.
+        for prompt, _ in WINDOWS_CREDENTIAL_PROMPTS:
+            run = subprocess.run([sys.executable, str(script), "--prompt", prompt], env=env, cwd=home,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            got = json.loads(run.stdout)["route"] if run.returncode == 0 else run.stderr
+            results.append(expect(f"route_request.py --prompt {prompt!r} -> blocked", got, "blocked"))
     return results
 
 
@@ -1914,6 +1956,7 @@ def test_windows_cmd_compatibility():
 def run_tests():
     all_results = []
     all_results.extend(test_credential_paths())
+    all_results.extend(test_windows_credential_paths())
     all_results.extend(test_build_envelope_prompt())
     all_results.extend(test_session_state())
     all_results.extend(test_control_response_format())
