@@ -5,7 +5,7 @@ license: Proprietary. See LICENSE-SKILLS.md for complete terms
 user-invocable: true
 metadata:
   author: Snowflake
-  version: 3.8.4
+  version: 3.8.5
 ---
 
 # Cortex Code (Explicit Invocation)

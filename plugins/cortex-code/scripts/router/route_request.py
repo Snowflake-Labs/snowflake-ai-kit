@@ -237,8 +237,9 @@ def check_credential_allowlist(
     # Load credential allowlist
     credential_allowlist = config_manager.get("security.credential_file_allowlist")
 
-    # Check each pattern against the prompt (case-insensitive)
-    prompt_lower = prompt.lower()
+    # Check each pattern against the prompt (case-insensitive). Windows paths use backslashes,
+    # and Windows drops trailing dots from a folder name; the allowlist uses "/".
+    prompt_lower = re.sub(r"\.+/", "/", prompt.lower().replace("\\", "/"))
 
     for pattern in credential_allowlist:
         # Strip wildcards from pattern: ~/ **/ * → base pattern

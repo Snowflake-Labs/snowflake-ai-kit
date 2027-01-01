@@ -75,7 +75,9 @@ def check_credential_paths(prompt: str) -> Optional[str]:
 
     Returns the matched pattern label if blocked, None if safe.
     """
-    prompt_lower = prompt.lower()
+    # Windows paths use backslashes (C:\Users\me\.ssh\id_rsa); the patterns use "/". Windows also
+    # drops trailing dots from a folder name, so ".ssh.\id_rsa" opens ".ssh\id_rsa".
+    prompt_lower = re.sub(r"\.+/", "/", prompt.lower().replace("\\", "/"))
     for pattern_re, label in CREDENTIAL_PATTERNS:
         if pattern_re.search(prompt_lower):
             return label

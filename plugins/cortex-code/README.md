@@ -309,7 +309,7 @@ fail-closed tests still run.
 
 **Integration tests** (`--integration` flag): spawn real Cortex CLI sessions against a live Snowflake connection. Located at `scripts/router/test_integration.py`. Verifies:
 
-- Credential path blocking (prompts referencing `.ssh/`, `.env`, etc. are rejected pre-flight)
+- Credential path blocking (prompts referencing `.ssh/`, `.env`, etc. are rejected pre-flight, including Windows paths such as `C:\Users\me\.ssh\id_rsa`)
 - End-to-end query flow (RO envelope, permission protocol, result event)
 - Envelope enforcement (RO blocks DDL — via hard gate denial or LLM self-policing)
 - Process cleanup (no orphaned `cortex` processes after execution)
