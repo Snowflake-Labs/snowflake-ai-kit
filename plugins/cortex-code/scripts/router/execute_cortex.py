@@ -489,7 +489,7 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
         try:
             process.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            stopped_on_timeout = platform.system() == "Windows"
+            stopped_on_timeout = True
             stop_tree(process)  # On Windows, terminate() stops only cmd.exe.
             process.terminate()
             try:
@@ -498,12 +498,21 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
                 process.kill()
                 process.wait()
 
-        if not (got_result and stopped_on_timeout) and process.returncode not in (0, -15):
+        # If we stopped the CLI after its result, the stop can cause the exit code, so only stderr can
+        # report a failure. On Windows, skip stderr too: a surviving child can block the read.
+        stopped_after_result = got_result and stopped_on_timeout
+        skip_exit_check = stopped_after_result and platform.system() == "Windows"
+        if process.returncode not in (0, -15) and not skip_exit_check:
             stderr_output = process.stderr.read() if process.stderr else ""
-            results["error"] = stderr_output
-            print(f"Error: Cortex exited with code {process.returncode}", file=sys.stderr)
-            if stderr_output:
-                print(f"Stderr: {stderr_output}", file=sys.stderr)
+            if not results["error"]:
+                if stderr_output.strip():
+                    results["error"] = stderr_output
+                elif not stopped_after_result:
+                    results["error"] = f"Cortex exited with code {process.returncode}"
+            if results["error"]:
+                print(f"Error: Cortex exited with code {process.returncode}", file=sys.stderr)
+                if stderr_output:
+                    print(f"Stderr: {stderr_output}", file=sys.stderr)
 
         # Audit log session summary
         if audit:
@@ -663,8 +672,8 @@ def _run_codex_mode(args):
             results["error"] = result_error(event)
             print("[Cortex] Done.", flush=True)
 
-    if completed.returncode != 0 and not results["final_result"]:
-        results["error"] = stderr or f"cortex exited with code {completed.returncode}"
+    if completed.returncode != 0 and not results["final_result"] and not results["error"]:
+        results["error"] = stderr if stderr.strip() else f"cortex exited with code {completed.returncode}"
 
     print(json.dumps(results, indent=2))
     return 0 if not results.get("error") else 1
