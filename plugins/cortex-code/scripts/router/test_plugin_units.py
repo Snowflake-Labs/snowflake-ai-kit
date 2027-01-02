@@ -1094,6 +1094,80 @@ def test_failed_result_is_error():
     return results
 
 
+def test_stderr_never_blocks_streaming():
+    """stderr is read while stdout streams, so a full pipe can't stall the CLI (issue #88).
+
+    Uses a real child process: StringIO fakes have no pipe to fill.
+    """
+    from unittest.mock import patch
+    from contextlib import redirect_stderr
+    import io
+    import subprocess
+    import threading
+    import time
+    from execute_cortex import execute_cortex_streaming
+
+    stub = (
+        "import json, subprocess, sys\n"
+        "size, code, child = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]\n"
+        "sys.stdin.readline()\n"
+        "sys.stderr.write('x' * size + 'end\\n')\n"
+        "sys.stderr.flush()\n"
+        "if child == 'child':\n"  # Outlives the CLI and keeps its stderr open.
+        "    subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)'],\n"
+        "                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'done'}), flush=True)\n"
+        "sys.exit(code)\n"
+    )
+    real_popen = subprocess.Popen
+
+    def run(size, code, child="none", limit=8):
+        """Return (run result or None if it hung, seconds taken)."""
+        started, outcome = [], {}
+
+        def popen(*args, **kwargs):
+            started.append(real_popen(*args, **kwargs))
+            return started[-1]
+
+        def call():
+            outcome["run"] = execute_cortex_streaming("list databases", envelope="RO")
+
+        with patch("execute_cortex.check_cortex_cli", return_value=True), \
+             patch("execute_cortex.check_mcp_conflict", return_value=None), \
+             patch("execute_cortex.save_active_session"), \
+             patch("execute_cortex._get_audit_logger", return_value=None), \
+             patch("execute_cortex._cortex_cmd",
+                   return_value=[sys.executable, "-c", stub, str(size), str(code), child]), \
+             patch("execute_cortex.subprocess.Popen", side_effect=popen), \
+             redirect_stderr(io.StringIO()):
+            start = time.monotonic()
+            worker = threading.Thread(target=call, daemon=True)
+            worker.start()
+            worker.join(limit)
+            took = time.monotonic() - start
+            hung = worker.is_alive()
+            if hung:  # Fail instead of hanging the suite.
+                started[0].kill()
+                worker.join(limit)
+        return (None if hung else outcome.get("run")), took
+
+    results = []
+    size = 200_000  # More than an OS pipe holds (about 64 KB).
+
+    ok, _ = run(size, 0)
+    results.append(expect("large stderr: run returns its result",
+                          ok and (ok["final_result"], ok["error"]), ("done", None)))
+
+    failed, _ = run(size, 1)
+    results.append(expect("large stderr: failed run reports all of it",
+                          bool(failed) and failed["error"] == "x" * size + "end\n", True))
+
+    held, _ = run(10, 1, child="child")
+    results.append(expect("stderr held open by a surviving child: run still returns",
+                          bool(held) and held["error"], "x" * 10 + "end\n"))
+    return results
+
+
 def test_model_effort_and_ro_default():
     """--model/--effort reach cortex in both paths (issue #56); --envelope defaults to RO."""
     from unittest.mock import patch, MagicMock
@@ -1932,6 +2006,7 @@ def run_tests():
     all_results.extend(test_prompt_filter_mcp_hook())
     all_results.extend(test_invocation_source_env())
     all_results.extend(test_failed_result_is_error())
+    all_results.extend(test_stderr_never_blocks_streaming())
     all_results.extend(test_model_effort_and_ro_default())
     all_results.extend(test_codex_plugin_manifest())
     all_results.extend(test_codex_marketplace_json())

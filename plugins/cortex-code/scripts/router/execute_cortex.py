@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import argparse
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -255,6 +256,34 @@ def _send_control_response(stdin, request_id: str, behavior: str, message: str =
         pass
 
 
+STDERR_DRAIN_SECONDS = 2
+
+
+def _drain_stderr(process):
+    """Read the CLI's stderr in the background, so a full pipe can't block it (issue #88).
+
+    Returns a function that gives what was read, after a short wait for the rest. The wait
+    is limited because a child that outlives the CLI can hold the pipe open.
+    """
+    lines = []
+
+    def read():
+        try:
+            for line in process.stderr or ():
+                lines.append(line)
+        except (OSError, ValueError):
+            pass  # Diagnostics only
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+
+    def collected() -> str:
+        reader.join(timeout=STDERR_DRAIN_SECONDS)
+        return "".join(lines)
+
+    return collected
+
+
 def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
                              envelope: str = "RO",
                              resume_session_id: Optional[str] = None,
@@ -386,6 +415,7 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
         )
         if hasattr(process.stderr, "reconfigure"):
             process.stderr.reconfigure(errors="replace")  # Diagnostics only
+        read_stderr = _drain_stderr(process)
 
         prompt_message = json.dumps({
             "type": "user",
@@ -503,7 +533,7 @@ def execute_cortex_streaming(prompt: str, connection: Optional[str] = None,
         stopped_after_result = got_result and stopped_on_timeout
         skip_exit_check = stopped_after_result and platform.system() == "Windows"
         if process.returncode not in (0, -15) and not skip_exit_check:
-            stderr_output = process.stderr.read() if process.stderr else ""
+            stderr_output = read_stderr()
             if not results["error"]:
                 if stderr_output.strip():
                     results["error"] = stderr_output
