@@ -5,7 +5,7 @@ license: Proprietary. See LICENSE-SKILLS.md for complete terms
 user-invocable: false
 metadata:
   author: Snowflake Integration Team
-  version: 3.8.4
+  version: 3.8.5
   compatibility: Requires Python and either Cortex Code CLI or a host-authenticated managed MCP tool
 ---
 

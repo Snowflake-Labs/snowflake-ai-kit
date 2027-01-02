@@ -984,8 +984,10 @@ def test_invocation_source_env():
 def test_failed_result_is_error():
     """A `result` event with is_error or an error subtype fails the run (exit 1, audit error)."""
     from unittest.mock import patch, MagicMock
+    import argparse
     import io
-    from execute_cortex import execute_cortex_streaming, result_error
+    from contextlib import redirect_stdout, redirect_stderr
+    from execute_cortex import execute_cortex_streaming, _run_codex_mode, result_error
 
     results = []
     failed = {"type": "result", "subtype": "error_during_execution", "is_error": True,
@@ -994,21 +996,101 @@ def test_failed_result_is_error():
     results.append(expect("result_error: error event names the error",
                           "not available" in (result_error(failed) or ""), True))
 
-    def mock_popen(cmd, **kwargs):
-        process = MagicMock()
-        lines = [json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}), json.dumps(failed)]
-        process.stdout = io.StringIO("\n".join(lines) + "\n")
-        process.stderr = io.StringIO("")
-        process.wait.return_value = 0
-        process.returncode = 0
-        return process
+    def make_popen(events, returncode=0, stderr_text=""):
+        def mock_popen(cmd, **kwargs):
+            process = MagicMock()
+            process.stdout = io.StringIO("\n".join(json.dumps(e) for e in events) + ("\n" if events else ""))
+            process.stderr = io.StringIO(stderr_text)
+            process.wait.return_value = returncode
+            process.returncode = returncode
+            return process
+        return mock_popen
 
-    with patch("execute_cortex.check_cortex_cli", return_value=True), \
-         patch("execute_cortex.check_mcp_conflict", return_value=None), \
-         patch("execute_cortex.save_active_session"), \
-         patch("execute_cortex.subprocess.Popen", side_effect=mock_popen):
-        run = execute_cortex_streaming("list databases", envelope="RO")
-    results.append(expect("failed result: run reports an error", bool(run.get("error")), True))
+    init_ev = {"type": "system", "subtype": "init", "session_id": "s1"}
+    success_ev = {"type": "result", "subtype": "success", "is_error": False, "result": "DB1, DB2"}
+    for label, events, rc, stderr_text, expected_sub in (
+        ("failed result, rc=0", [init_ev, failed], 0, "", "not available"),
+        ("failed result, rc=1, empty stderr", [init_ev, failed], 1, "", "not available"),
+        ("failed result, rc=1, warning on stderr", [init_ev, failed], 1, "DeprecationWarning: old flag\n", "not available"),
+        ("crash without result, rc=1, empty stderr", [init_ev], 1, "", "exited with code 1"),
+        ("crash without result, rc=1, whitespace stderr", [init_ev], 1, "  \n", "exited with code 1"),
+        ("crash without result, rc=2, real stderr", [init_ev], 2, "fatal auth error\n", "fatal auth error"),
+    ):
+        audit_mock = MagicMock()
+        with patch("execute_cortex.local_execution_error", return_value=None), \
+             patch("execute_cortex._check_envelope_allowed", return_value=None), \
+             patch("execute_cortex.check_cortex_cli", return_value=True), \
+             patch("execute_cortex.check_mcp_conflict", return_value=None), \
+             patch("execute_cortex.save_active_session"), \
+             patch("execute_cortex._get_audit_logger", return_value=audit_mock), \
+             patch("execute_cortex.subprocess.Popen", side_effect=make_popen(events, rc, stderr_text)), \
+             redirect_stderr(io.StringIO()):
+            run = execute_cortex_streaming("list databases", envelope="RO")
+        results.append(expect(f"streaming ({label}): error is truthy", bool(run.get("error")), True))
+        results.append(expect(f"streaming ({label}): error contains {expected_sub!r}",
+                              expected_sub in (run.get("error") or ""), True))
+        logged_status = audit_mock.log_execution.call_args.kwargs["result"]["status"]
+        results.append(expect(f"streaming ({label}): audit status is error", logged_status, "error"))
+
+    # A successful result followed by timeout cleanup must stay successful and print no exit error, unless
+    # stderr reports one. On Windows stderr is ignored too.
+    for system, cleanup_rc, stderr_text, expected_error in (
+        ("Windows", 1, "cleanup noise\n", None),
+        ("Darwin", 1, "", None),
+        ("Darwin", -9, "", None),
+        ("Darwin", 1, "fatal auth error\n", "fatal auth error\n"),
+    ):
+        def make_timeout_popen(cmd, _rc=cleanup_rc, _stderr=stderr_text, **kwargs):
+            process = MagicMock()
+            process.stdout = io.StringIO(json.dumps(init_ev) + "\n" + json.dumps(success_ev) + "\n")
+            process.stderr = io.StringIO(_stderr)
+            process.wait.side_effect = [subprocess.TimeoutExpired(cmd, 5), _rc]
+            process.returncode = _rc
+            return process
+
+        audit_mock = MagicMock()
+        diagnostics = io.StringIO()
+        with patch("execute_cortex.local_execution_error", return_value=None), \
+             patch("execute_cortex._check_envelope_allowed", return_value=None), \
+             patch("execute_cortex.check_cortex_cli", return_value=True), \
+             patch("execute_cortex.check_mcp_conflict", return_value=None), \
+             patch("execute_cortex.save_active_session"), \
+             patch("execute_cortex._get_audit_logger", return_value=audit_mock), \
+             patch("execute_cortex.platform.system", return_value=system), \
+             patch("execute_cortex.stop_tree"), \
+             patch("execute_cortex.subprocess.Popen", side_effect=make_timeout_popen), \
+             redirect_stderr(diagnostics):
+            run = execute_cortex_streaming("list databases", envelope="RO")
+        label = f"success + {system} timeout cleanup rc={cleanup_rc}, stderr={stderr_text!r}"
+        results.append(expect(f"streaming ({label}): error", run.get("error"), expected_error))
+        results.append(expect(f"streaming ({label}): prints exit error only with a real error",
+                              "Error: Cortex exited with code" in diagnostics.getvalue(), expected_error is not None))
+        logged_status = audit_mock.log_execution.call_args.kwargs["result"]["status"]
+        results.append(expect(f"streaming ({label}): audit status", logged_status,
+                              "error" if expected_error else "success"))
+
+    # Codex mode: structured result_error preserved on empty/warning stderr, whitespace stderr falls back cleanly.
+    codex_args = argparse.Namespace(prompt="list databases", envelope="RO", connection=None,
+                                    resume_session_id=None, resume_last=False, model=None, effort=None)
+    for label, stdout_events, stderr_bytes, expected_sub in (
+        ("failed result + rc=1 + empty stderr", [init_ev, failed], b"", "not available"),
+        ("failed result + rc=1 + warning stderr", [init_ev, failed], b"DeprecationWarning: old flag\n", "not available"),
+        ("crash without result + rc=1 + whitespace stderr", [init_ev], b"  \n", "cortex exited with code 1"),
+    ):
+        completed = subprocess.CompletedProcess(
+            [], 1, ("\n".join(json.dumps(e) for e in stdout_events) + "\n").encode("utf-8"), stderr_bytes)
+        out = io.StringIO()
+        with patch("execute_cortex.local_execution_error", return_value=None), \
+             patch("execute_cortex._check_envelope_allowed", return_value=None), \
+             patch("execute_cortex.save_active_session"), \
+             patch("execute_cortex.run_cli", return_value=completed), \
+             redirect_stdout(out), redirect_stderr(io.StringIO()):
+            codex_rc = _run_codex_mode(codex_args)
+        raw_out = out.getvalue()
+        codex_payload = json.loads(raw_out[raw_out.index("{"):])
+        results.append(expect(f"codex ({label}): exits 1", codex_rc, 1))
+        results.append(expect(f"codex ({label}): error contains {expected_sub!r}",
+                              expected_sub in (codex_payload.get("error") or ""), True))
     return results
 
 
